@@ -1,7 +1,7 @@
 import { collect } from '../stores/cache'
 import type { DownloadBody, ModelFile, ModelProgress, ModelSpec, ModelStore } from '../types'
 import { downloadChunks } from './download'
-import { createProgressTracker } from './progress'
+import { createProgressTracker, createThrottle } from './progress'
 
 export interface ModelManagerOptions<R> {
   store: ModelStore<R>
@@ -102,7 +102,7 @@ function counted(body: DownloadBody, onChunk: (loaded: number) => void): Counted
   }
 }
 
-/** Downloads `file` and hands it to `write`; the download is released if `write` fails without reading it all. */
+/** Downloads `file` and hands it to `write`; the download is always released afterwards (a no-op once read to the end). */
 async function downloadInto<R>(
   file: ModelFile,
   opts: { fetch?: typeof fetch; init?: RequestInit; signal?: AbortSignal; stallMs?: number },
@@ -116,10 +116,10 @@ async function downloadInto<R>(
     onChunk(loaded, body.total)
   })
   try {
-    return { result: await write(wrapped), size }
-  } catch (error) {
+    const result = await write(wrapped)
+    return { result, size }
+  } finally {
     await wrapped.release().catch(() => {})
-    throw error
   }
 }
 
@@ -214,10 +214,12 @@ export function createModelManager<R>(opts: ModelManagerOptions<R>): ModelManage
     if (signal?.aborted) return Promise.reject(abortError())
     const flight = inFlight.get(model.id) ?? start(model)
     flight.waiting++
-    if (onProgress) {
-      flight.listeners.add(onProgress)
+    // One wrapper per call: two callers passing the same function each keep their own registration.
+    const listener = onProgress ? (p: ModelProgress) => onProgress(p) : undefined
+    if (listener) {
+      flight.listeners.add(listener)
       if (flight.last) {
-        try { onProgress(flight.last) } catch (error) { console.error('model-fetch: onProgress threw', error) }
+        try { listener(flight.last) } catch (error) { console.error('model-fetch: onProgress threw', error) }
       }
     }
     return new Promise<void>((resolve, reject) => {
@@ -225,7 +227,7 @@ export function createModelManager<R>(opts: ModelManagerOptions<R>): ModelManage
       const finish = () => {
         settled = true
         signal?.removeEventListener('abort', onAbort)
-        if (onProgress) flight.listeners.delete(onProgress)
+        if (listener) flight.listeners.delete(listener)
       }
       const onAbort = () => {
         if (settled) return
@@ -263,8 +265,18 @@ export function createModelManager<R>(opts: ModelManagerOptions<R>): ModelManage
 /**
  * Downloads one file. Without a store it returns the bytes. With one, a file already kept is
  * read back without network access; otherwise it is downloaded, kept and returned.
+ * `onProgress` fires at once, then at most every 250 ms, and always last with `loaded === total`.
  */
-export async function fetchModelFile(file: ModelFile, opts: FetchModelFileOptions = {}): Promise<Uint8Array | Blob> {
+export function fetchModelFile(file: ModelFile, opts: FetchModelFileOptions = {}): Promise<Uint8Array | Blob> {
+  return fetchModelFileWith(file, opts)
+}
+
+/** `fetchModelFile` with an injectable clock for the progress throttle. Internal. */
+export async function fetchModelFileWith(
+  file: ModelFile,
+  opts: FetchModelFileOptions = {},
+  now: () => number = () => Date.now(),
+): Promise<Uint8Array | Blob> {
   const { store, signal, onProgress } = opts
   if (store?.kind === 'opfs' && !opts.modelId) {
     throw new TypeError('fetchModelFile: an OPFS store needs a modelId to know which folder the file goes in')
@@ -281,11 +293,20 @@ export async function fetchModelFile(file: ModelFile, opts: FetchModelFileOption
     }
   }
 
-  const { result } = await downloadInto(
+  const allow = createThrottle(now)
+  let last = null as [number, number | null] | null
+  const report = (loaded: number, total: number | null, force: boolean) => {
+    if (!onProgress || !allow(force)) return
+    last = [loaded, total]
+    onProgress(loaded, total)
+  }
+  const { result, size } = await downloadInto(
     file,
     { fetch: opts.fetch, init: opts.init, signal, stallMs: opts.stallMs },
-    (loaded, total) => onProgress?.(loaded, total),
+    (loaded, total) => report(loaded, total, false),
     (body) => (store ? store.write(modelId, file, body) : collect(body)),
   )
+  // The final event always goes out, with the real size as total (it is known now).
+  if (!last || last[0] !== size || last[1] !== size) report(size, size, true)
   return result
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createModelManager, fetchModelFile } from '../src/core/manager'
+import { createModelManager, fetchModelFile, fetchModelFileWith } from '../src/core/manager'
 import { cacheStore } from '../src/stores/cache'
 import { opfsStore } from '../src/stores/opfs'
 import { HttpError } from '../src/errors'
@@ -55,6 +55,24 @@ const stores: [string, () => Harness][] = [
     }
   }],
 ]
+
+/** Holds the request for b.bin until `release()`, so callers can abort while it waits. */
+function gatedSetup() {
+  const f = fakeFetch(routes())
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  let bSignal: AbortSignal | undefined
+  const gated = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input) === b.url) {
+      bSignal = init?.signal ?? undefined
+      await gate
+    }
+    return f(input, init)
+  }) as typeof fetch
+  const manager = createModelManager({ store: cacheStore('models', { caches: fakeCaches() }), fetch: gated })
+  const waiting = () => vi.waitFor(() => expect(bSignal).toBeDefined()).then(() => bSignal!)
+  return { f, manager, release, waiting }
+}
 
 const callsTo = (f: ReturnType<typeof fakeFetch>, file: ModelFile) => f.calls.filter((x) => x.url === file.url).length
 
@@ -173,23 +191,7 @@ describe.each(stores)('createModelManager with %s', (_kind, make) => {
 })
 
 describe('createModelManager cancellation with shared installs', () => {
-  /** Holds the request for b.bin until `release()`, so callers can abort while it waits. */
-  const setup = () => {
-    const f = fakeFetch(routes())
-    let release!: () => void
-    const gate = new Promise<void>((resolve) => { release = resolve })
-    let bSignal: AbortSignal | undefined
-    const gated = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input) === b.url) {
-        bSignal = init?.signal ?? undefined
-        await gate
-      }
-      return f(input, init)
-    }) as typeof fetch
-    const manager = createModelManager({ store: cacheStore('models', { caches: fakeCaches() }), fetch: gated })
-    const waiting = () => vi.waitFor(() => expect(bSignal).toBeDefined()).then(() => bSignal!)
-    return { f, manager, release, waiting }
-  }
+  const setup = gatedSetup
 
   it('a caller that aborts rejects at once while the other keeps the download going', async () => {
     const { f, manager, release, waiting } = setup()
@@ -270,6 +272,23 @@ describe('createModelManager progress', () => {
     expect(events.at(-1)).toMatchObject({ loaded: 60, total: 60, received: 60, toReceive: 60, file: c })
   })
 
+  it('two concurrent callers passing the same onProgress each keep their registration', async () => {
+    const { manager, release, waiting } = gatedSetup()
+    const events: ModelProgress[] = []
+    const shared = (p: ModelProgress) => events.push(p)
+    const ctrl = new AbortController()
+    const p1 = manager.install(model, { signal: ctrl.signal, onProgress: shared })
+    const p2 = manager.install(model, { onProgress: shared })
+    await waiting()
+    const before = events.length
+    ctrl.abort() // the first caller leaves; the second still listens with the same function
+    await expect(p1).rejects.toMatchObject({ name: 'AbortError' })
+    release()
+    await p2
+    expect(events.length).toBeGreaterThan(before)
+    expect(events.at(-1)).toMatchObject({ loaded: 60, total: 60, file: c })
+  })
+
   it('a throwing onProgress does not break the download', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
     const manager = createModelManager({ store: cacheStore('models', { caches: fakeCaches() }), fetch: fakeFetch(routes()) })
@@ -287,16 +306,41 @@ describe('fetchModelFile', () => {
     const out = await fetchModelFile(b, { fetch: f, onProgress: (l, t) => seen.push([l, t]) })
     expect(out).toBeInstanceOf(Uint8Array)
     expect([...(out as Uint8Array)]).toEqual([...bytesOf(20, 2)])
-    expect(seen).toEqual([[4, 20], [8, 20], [12, 20], [16, 20], [20, 20]])
+    expect(seen[0]).toEqual([4, 20])
+    expect(seen.at(-1)).toEqual([20, 20])
+  })
+
+  it('throttles onProgress to one event per 250 ms, keeping the first and the last', async () => {
+    const big: ModelFile = { url: `${BASE}/big.bin`, bytes: 100 }
+    const f = fakeFetch({ [big.url]: { body: bytesOf(100, 6), chunkSize: 4 } }) // 25 chunks
+    let t = 0
+    const now = () => (t += 40) // each read of the clock moves it 40 ms
+    const seen: { at: number; loaded: number; total: number | null }[] = []
+    await fetchModelFileWith(big, { fetch: f, onProgress: (loaded, total) => seen.push({ at: t, loaded, total }) }, now)
+    expect(seen[0]).toMatchObject({ loaded: 4, total: 100 })
+    expect(seen.at(-1)).toMatchObject({ loaded: 100, total: 100 })
+    expect(seen.length).toBeLessThan(25)
+    expect(seen.length).toBeGreaterThan(2)
+    const middle = seen.slice(0, -1)
+    for (let i = 1; i < middle.length; i++) expect(middle[i].at - middle[i - 1].at).toBeGreaterThanOrEqual(250)
+  })
+
+  it('a burst of chunks inside 250 ms gives only the first and the final event', async () => {
+    const f = fakeFetch(routes())
+    const seen: [number, number | null][] = []
+    await fetchModelFileWith(c, { fetch: f, onProgress: (l, t) => seen.push([l, t]) }, () => 0)
+    expect(seen).toEqual([[4, 30], [30, 30]])
   })
 
   it('without a store and without a known size, concatenates', async () => {
     const d: ModelFile = { url: `${BASE}/d.bin` }
     const f = fakeFetch({ [d.url]: { body: bytesOf(9, 5), chunkSize: 4, contentLength: null } })
-    const seen: (number | null)[] = []
-    const out = await fetchModelFile(d, { fetch: f, onProgress: (_l, t) => seen.push(t) })
+    const seen: [number, number | null][] = []
+    const out = await fetchModelFile(d, { fetch: f, onProgress: (l, t) => seen.push([l, t]) })
     expect([...(out as Uint8Array)]).toEqual([...bytesOf(9, 5)])
-    expect(seen.every((t) => t === null)).toBe(true)
+    // Unknown while it arrives; the final event carries the real size.
+    expect(seen.slice(0, -1).every(([, t]) => t === null)).toBe(true)
+    expect(seen.at(-1)).toEqual([9, 9])
   })
 
   it('with cacheStore the second call reads from the store without network', async () => {
@@ -353,7 +397,7 @@ describe('public exports', () => {
       'HttpError', 'SizeMismatchError', 'IntegrityError', 'StorageFullError']) {
       expect(typeof (api as Record<string, unknown>)[name]).toBe('function')
     }
-    for (const name of ['downloadChunks', 'createSha256', 'createProgressTracker']) {
+    for (const name of ['downloadChunks', 'createSha256', 'createProgressTracker', 'createThrottle', 'collect', 'fetchModelFileWith']) {
       expect((api as Record<string, unknown>)[name]).toBeUndefined()
     }
   })

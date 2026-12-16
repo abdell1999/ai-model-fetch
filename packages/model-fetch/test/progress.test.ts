@@ -74,6 +74,19 @@ describe('createProgressTracker', () => {
     expect(events.at(-1)).toMatchObject({ loaded: 500, total: 500, received: 500 })
   })
 
+  it('reports total 0 when no file declares bytes, so a UI can show an indeterminate bar', () => {
+    const d: ModelFile = { url: 'https://example.invalid/d.bin' }
+    const { events, time, tracker } = setup([{ file: c, cached: false }, { file: d, cached: false }])
+    tracker.onBytes(c, 40)
+    time.advance(300)
+    tracker.onBytes(c, 80)
+    tracker.fileDone(c, 80)
+    tracker.fileDone(d, 20)
+    tracker.done()
+    expect(events.map((e) => e.total)).toEqual([0, 0, 0, 0, 0])
+    expect(events.at(-1)).toMatchObject({ loaded: 100, received: 100 })
+  })
+
   it('done reports the last file', () => {
     const { events, tracker } = setup([{ file: a, cached: true }, { file: b, cached: true }])
     tracker.fileDone(a, 100)
