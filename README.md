@@ -1,1 +1,283 @@
-# model-fetch (README pending, Task 9)
+# model-fetch
+
+Download large AI model files in the browser, check them, and keep them for the next visit. No runtime dependencies.
+
+It handles the parts every app ends up rewriting: progress, a timeout for downloads that stop receiving data, cancel, size and sha256 checks, and "is this model installed?" for models made of several files. It stores files in Cache Storage or in the Origin Private File System (OPFS). It does not load or run models. You get bytes or a `Blob`.
+
+It works in a page, a Web Worker, an offscreen document and an extension page.
+
+## Install
+
+```sh
+npm install model-fetch
+```
+
+ESM only. Node 20 or later for tooling. `vue` (3.4 or later) is an optional peer dependency, needed only for `model-fetch/vue`.
+
+## Quick start
+
+A model is a list of files. Create a manager with a store, then install.
+
+```ts
+import { cacheStore, createModelManager } from 'model-fetch'
+import type { ModelSpec } from 'model-fetch'
+
+const model: ModelSpec = {
+  id: 'voice-en',
+  files: [
+    { url: 'https://example.com/voice-en.onnx', bytes: 63_201_294, sha256: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08' },
+    { url: 'https://example.com/voice-en.onnx.json', bytes: 4_812 },
+  ],
+}
+
+const models = createModelManager({ store: cacheStore('my-models-v1') })
+
+if (!(await models.isInstalled(model))) {
+  const controller = new AbortController()
+  await models.install(model, {
+    signal: controller.signal,
+    onProgress: ({ loaded, total }) => console.log(`${loaded} / ${total}`),
+  })
+}
+
+const bytes = await models.read(model, model.files[0]) // Uint8Array | null
+```
+
+With OPFS the files are streamed to disk and never held in memory. `read` returns a `Blob`.
+
+```ts
+import { createModelManager, opfsStore } from 'model-fetch'
+
+const models = createModelManager({ store: opfsStore('models') })
+await models.install(model)
+const blob = await models.read(model, model.files[0]) // Blob | null
+```
+
+### Files and models
+
+```ts
+interface ModelFile { url: string; bytes?: number; sha256?: string; key?: string }
+interface ModelSpec { id: string; files: readonly ModelFile[] }
+```
+
+- `bytes` is the exact size. While downloading, the download fails as soon as more bytes arrive than declared, and fails at the end if fewer arrive. Without `bytes`, the size comes from `Content-Length` when there is one.
+- `sha256` is a hex string. It is checked at the end of the download. A mismatch throws `IntegrityError` and nothing is kept.
+- `key` is the name the file is stored under. The default is the URL for the cache store, and the last segment of the URL path (decoded, no query) for OPFS. If an OPFS name cannot be derived from the URL, give the file a `key`.
+- A model is installed only when all its files are present.
+
+### Manager
+
+```
+createModelManager({ store, stallMs?, fetch?, init? })
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `store` | required | `cacheStore(...)`, `opfsStore(...)`, or your own `ModelStore`. |
+| `stallMs` | `30000` | Milliseconds without data before the download fails with `DownloadStalledError`. `0` turns it off. |
+| `fetch` | global `fetch` | A replacement, for tests or special environments. |
+| `init` | none | `RequestInit` merged over `{ credentials: 'omit' }` for every request. |
+
+Methods:
+
+- `isInstalled(model)`: no network. `true` when every file is stored and valid.
+- `install(model, { signal?, onProgress? })`: downloads what is missing.
+- `read(model, file)`: the stored file, or `null`.
+- `remove(model)`: deletes the model's files.
+- `clear()`: deletes everything in the store (the whole cache, or the store's root folder).
+- `info(model)`: `{ installed, bytes, missing }`. `bytes` adds up only the declared sizes, so it is a lower bound. `missing` lists the files that are not stored.
+
+Files are downloaded one after another, not in parallel.
+
+### Progress
+
+`onProgress` receives `{ loaded, total, received, toReceive, file }`.
+
+- `loaded` and `total` cover the whole model, including files that were already stored. Use them for a progress bar.
+- `received` and `toReceive` count only what comes over the network. Use them to estimate time when an earlier install was interrupted and some files are already there.
+- `total` is the sum of the declared `bytes`, and never below `loaded`. When no file declares `bytes`, `total` is `0`: show an indeterminate bar.
+- Events are throttled to at most one every 250 ms. The event after each finished file and the final event always fire.
+
+### Cancel and concurrent installs
+
+Pass an `AbortSignal` to `install`. Cancelling rejects with a `DOMException` named `AbortError`, even if a read is pending. A cancelled install keeps nothing from the file that was in progress.
+
+If `install` is called again for the same model while one is running, both calls share one download and both get progress events. Each caller can cancel on its own: the download stops only when every caller has cancelled.
+
+If an install fails or is cancelled, files that were completed and validated are kept. The next `install` downloads only the missing or wrong files.
+
+## One file: `fetchModelFile`
+
+For apps that handle files one by one, or that want the bytes even when nothing can be stored.
+
+```ts
+import { cacheStore, fetchModelFile } from 'model-fetch'
+
+const file = { url: 'https://example.com/lama.onnx', bytes: 208_044_816 }
+const data = await fetchModelFile(file, {
+  store: cacheStore('my-models-v1'),
+  onProgress: (loaded, total) => console.log(loaded, total), // total is number | null
+})
+// data is Uint8Array | Blob. With cacheStore it is a Uint8Array.
+```
+
+- Without a `store`, it downloads and returns a `Uint8Array`.
+- With `cacheStore`, a file already stored (and valid) is returned without network access.
+- With `opfsStore`, pass `modelId`: the file goes in `<root>/<modelId>/`.
+- Other options: `signal`, `stallMs`, `fetch`, `init`, same as above.
+- `onProgress(loaded, total | null)` uses the same 250 ms throttle. `total` is `null` while the size is unknown. The final event always has `loaded === total`, so `total` can go from `null` to a number at the end.
+- It returns the bytes whether or not they could be stored.
+
+OPFS and the default marker do not work together here. The marker belongs to the whole model, and a single-file call never writes it, so a stored file is never read back: `fetchModelFile` downloads every time. With OPFS, use `marker: false` for `fetchModelFile`. For models with several files, use `createModelManager`.
+
+```ts
+import { fetchModelFile, opfsStore } from 'model-fetch'
+
+const store = opfsStore('models', { marker: false })
+const blob = await fetchModelFile(file, { store, modelId: 'lama' })
+```
+
+With OPFS, a file is only read back if it declares `bytes` and the stored size matches.
+
+## Vue
+
+```ts
+import { useModel } from 'model-fetch/vue'
+
+const { installed, installing, progress, error, install, cancel, remove, refresh } = useModel(models, model)
+```
+
+`model` can be a value, a ref or a getter. All returned state is reactive.
+
+- `installed`: `null` until the first check finishes, then `true` or `false`.
+- `installing`, `progress` (the same object as `onProgress`, or `null`), `error`.
+- `install()` never rejects: read `error`. Calling it while installing returns the running promise.
+- `cancel()` stops the install. Cancelling is not a failure, so `error` stays `null`. The install is also cancelled when the component or effect scope is disposed.
+- `remove()` cancels any install and deletes the model. `refresh()` checks again.
+- When the model's `id` changes, the running install is cancelled and the state is checked again.
+
+## Stores
+
+### `cacheStore(name, { caches? })`
+
+Uses Cache Storage (works in workers). Each file is read into memory (a preallocated buffer when the size is known), then put in the cache. Files are returned as `Uint8Array`.
+
+- The file is stored with a `Content-Length` header. `has` compares it with `bytes`. If they differ, the entry is deleted and the file counts as missing.
+- Entries without `Content-Length` (written by older code) count as present. Their size is checked when they are read.
+- If the cache is full, the file is still returned and a warning is logged once. The model is not installed.
+
+### `opfsStore(root, { marker?, getDirectory? })`
+
+Uses OPFS. Layout: `<root>/<model.id>/<file name>`. `root` can be `''` (the OPFS root) or a path like `'a/b'`. Each file is streamed to disk and returned as a `Blob`.
+
+- By default a file named `download-complete` is written after the last file. The model is installed when it exists. Set `marker` to another name, or to `false` to turn it off.
+- With `marker: false`, the model is installed when every file is there and has the declared size. A file with no `bytes` counts as present only if it is not empty. A file that is legitimately empty needs `bytes: 0`.
+- With the marker, a file is considered present once the marker exists.
+- When an install is interrupted, completed and validated files stay, and the partial file is removed. The marker is not written. A retry downloads only the missing or wrong files. A file that declares no `bytes` cannot be checked cheaply, so it is downloaded again.
+- A full disk throws `StorageFullError` (it wraps the `QuotaExceededError`).
+- `clear()` on `opfsStore('')` throws. It would wipe the whole OPFS. Use `remove(model)` for one model, or a named root.
+
+### No storage
+
+If `caches` or OPFS is not available (sandboxed iframes, some private modes), both stores degrade to no storage. Downloads still work and files are returned, but nothing is saved: `isInstalled` is `false`. For `fetchModelFile` this is the way to get bytes anyway. You can force it with `cacheStore(name, { caches: null })` or `opfsStore(root, { getDirectory: null })`.
+
+### Your own store
+
+`ModelStore<R>` is a small public interface (`has`, `isComplete`, `write`, `markComplete`, `read`, `remove`, `clear`). Implement it to keep files somewhere else.
+
+## Errors
+
+All are exported and have `name` set to the class name.
+
+| Error | When | Fields |
+| --- | --- | --- |
+| `HttpError` | The response is not OK. | `url`, `status` |
+| `DownloadStalledError` | No data for `stallMs`. | `url`, `ms` |
+| `SizeMismatchError` | More or fewer bytes than `bytes`. | `url`, `expected`, `actual` |
+| `IntegrityError` | The sha256 does not match. | `url` |
+| `StorageFullError` | OPFS ran out of space. | `cause` |
+| `DOMException` `AbortError` | The call was cancelled. | |
+
+A proxy that answers `200` with an HTML page fails the size check when `bytes` is set, or the sha256 check when only `sha256` is set. Nothing is stored.
+
+A cut connection is not a library error. Chromium surfaces a plain `TypeError` (network error).
+
+## Compatibility with existing data
+
+If files were already saved by earlier code, you can point the stores at them, so nothing is downloaded again. Use `key` to match the old names and `root`, `marker` and the cache name to match the old location.
+
+OPFS root folder, file names with `__` and a `download-complete` marker:
+
+```ts
+import { createModelManager, opfsStore } from 'model-fetch'
+
+// Files live in <OPFS root>/supertonic-3/, named like "onnx__tts.json".
+const models = createModelManager({ store: opfsStore('') })
+const model = {
+  id: 'supertonic-3',
+  files: [
+    { url: 'https://example.com/onnx/tts.json', key: 'onnx__tts.json' },
+    { url: 'https://example.com/onnx/model.onnx', key: 'onnx__model.onnx' },
+  ],
+}
+```
+
+A folder per model with no marker:
+
+```ts
+import { createModelManager, opfsStore } from 'model-fetch'
+
+// Files live in <OPFS root>/piper-custom/<voiceId>/model.onnx and model.onnx.json.
+const models = createModelManager({ store: opfsStore('piper-custom', { marker: false }) })
+const voice = {
+  id: 'my-voice',
+  files: [
+    { url: 'https://example.com/model.onnx', key: 'model.onnx' },
+    { url: 'https://example.com/model.onnx.json', key: 'model.onnx.json' },
+  ],
+}
+```
+
+Without `bytes`, these files count as present only if they are not empty.
+
+An existing cache, with entries stored under their own URLs:
+
+```ts
+import { cacheStore, createModelManager } from 'model-fetch'
+
+const models = createModelManager({ store: cacheStore('my-existing-cache-v1') })
+const voice = {
+  id: 'en_US-lessac',
+  files: [
+    {
+      url: 'https://cdn.example.com/en_US-lessac.onnx',
+      key: 'https://app.invalid/piper/models/en_US-lessac/model.onnx', // the URL used as cache key before
+    },
+  ],
+}
+```
+
+Old entries have no `Content-Length`, so they count as present and their size is checked on `read`. The sha256 is not recomputed for stored files.
+
+## Limits in 0.1
+
+- Interrupted downloads are not resumed. A file that was cut starts again from zero. Files that were finished are kept.
+- Files download one at a time.
+- The sha256 is checked while downloading, not when reading stored files.
+- `bytes` and `sha256` are only as good as what you declare.
+
+## Development
+
+```sh
+pnpm install
+pnpm test
+pnpm build
+pnpm lint
+pnpm -C packages/model-fetch browser-check
+```
+
+`browser-check` runs the real library in Chromium with real Cache Storage and OPFS. It needs `CHROMIUM_PATH` pointing to a Chromium binary, or a Playwright Chromium install.
+
+## License
+
+MIT
