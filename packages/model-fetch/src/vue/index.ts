@@ -89,8 +89,10 @@ export function useModel<R>(manager: ModelManager<R>, model: MaybeRefOrGetter<Mo
           },
         })
         if (current === job) {
-          queryId++
-          installed.value = true
+          // A resolved install may have kept nothing (no Cache Storage, quota hit): ask the store.
+          const mine = ++queryId
+          const value = await manager.isInstalled(spec)
+          if (current === job && mine === queryId) installed.value = value
         }
       } catch (e) {
         if (current === job && !isAbort(e)) error.value = e

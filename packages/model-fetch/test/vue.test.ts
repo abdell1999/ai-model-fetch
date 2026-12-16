@@ -79,6 +79,9 @@ describe('useModel', () => {
     installs[0].onProgress?.(progress(40))
     expect(m.progress.value?.loaded).toBe(40)
     installs[0].d.resolve()
+    await flush()
+    expect(queries).toHaveLength(2) // asks the store once the install is done
+    queries[1].d.resolve(true)
     await p
     expect(m.installed.value).toBe(true)
     expect(m.installing.value).toBe(false)
@@ -170,7 +173,7 @@ describe('useModel', () => {
   })
 
   it('same tick: switching id then install keeps the new install alive', async () => {
-    const { manager, installs } = fakeManager()
+    const { manager, installs, queries } = fakeManager()
     const model = ref(spec('a'))
     const m = useModel(manager, model)
     model.value = spec('b')
@@ -179,12 +182,15 @@ describe('useModel', () => {
     expect(installs[0].signal?.aborted).toBe(false)
     expect(m.installing.value).toBe(true)
     installs[0].d.resolve()
+    await flush()
+    expect(queries.at(-1)!.id).toBe('b')
+    queries.at(-1)!.d.resolve(true)
     await p
     expect(m.installed.value).toBe(true)
   })
 
   it('after a mid-install id change, install for the new model starts a new job', async () => {
-    const { manager, installs } = fakeManager(true)
+    const { manager, installs, queries } = fakeManager(true)
     const model = ref(spec('a'))
     const m = useModel(manager, model)
     const pa = m.install()
@@ -196,6 +202,9 @@ describe('useModel', () => {
     expect(installs[1].signal?.aborted).toBe(false)
     installs[0].d.resolve()
     installs[1].d.resolve()
+    await flush()
+    expect(queries.at(-1)!.id).toBe('b')
+    queries.at(-1)!.d.resolve(true)
     await Promise.all([pa, pb])
     expect(m.installed.value).toBe(true)
   })
@@ -228,6 +237,8 @@ describe('useModel', () => {
     const m = useModel(manager, spec('a'))
     const pi = m.install()
     installs[0].d.resolve()
+    await flush()
+    queries[1].d.resolve(true)
     await pi
     queries[0].d.resolve(false)
     await flush()
@@ -244,5 +255,38 @@ describe('useModel', () => {
     queries[1].d.resolve(true)
     await p
     expect(m.error.value).toBeNull()
+  })
+
+  it('install that resolves without storing anything leaves installed false', async () => {
+    const { manager, queries, installs } = fakeManager()
+    const m = useModel(manager, spec('a'))
+    queries[0].d.resolve(false)
+    await flush()
+    const p = m.install()
+    installs[0].d.resolve() // no Cache Storage, or the quota was hit: nothing kept
+    await flush()
+    expect(queries).toHaveLength(2)
+    queries[1].d.resolve(false)
+    await p
+    expect(m.installed.value).toBe(false)
+    expect(m.installing.value).toBe(false)
+    expect(m.error.value).toBeNull()
+  })
+
+  it('the query after an install is ignored once the model changed', async () => {
+    const { manager, queries, installs } = fakeManager(true)
+    const model = ref(spec('a'))
+    const m = useModel(manager, model)
+    const p = m.install()
+    installs[0].d.resolve()
+    await flush()
+    expect(queries.map((q) => q.id)).toEqual(['a', 'a'])
+    model.value = spec('b')
+    await flush()
+    queries[2].d.resolve(false)
+    await flush()
+    queries[1].d.resolve(true)
+    await p
+    expect(m.installed.value).toBe(false)
   })
 })
