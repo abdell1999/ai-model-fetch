@@ -1,0 +1,171 @@
+import { describe, expect, it } from 'vitest'
+import { effectScope, nextTick, ref } from 'vue'
+import type { ModelManager } from '../src/core/manager'
+import type { ModelProgress, ModelSpec } from '../src/types'
+import { useModel } from '../src/vue'
+
+const flush = async () => {
+  for (let i = 0; i < 5; i++) await Promise.resolve()
+  await nextTick()
+}
+
+function deferred<T = void>() {
+  let resolve!: (v: T) => void
+  let reject!: (e: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+const spec = (id: string): ModelSpec => ({ id, files: [{ url: `https://x/${id}.bin` }] })
+
+function fakeManager() {
+  const queries: Array<{ id: string; d: ReturnType<typeof deferred<boolean>> }> = []
+  const installs: Array<{
+    signal?: AbortSignal
+    onProgress?: (p: ModelProgress) => void
+    d: ReturnType<typeof deferred>
+  }> = []
+  const removes: Array<ReturnType<typeof deferred>> = []
+  const manager = {
+    isInstalled(m: ModelSpec) {
+      const d = deferred<boolean>()
+      queries.push({ id: m.id, d })
+      return d.promise
+    },
+    install(_m: ModelSpec, opts: { signal?: AbortSignal; onProgress?: (p: ModelProgress) => void } = {}) {
+      const d = deferred()
+      installs.push({ ...opts, d })
+      opts.signal?.addEventListener('abort', () => d.reject(new DOMException('cancelled', 'AbortError')))
+      return d.promise
+    },
+    remove() {
+      const d = deferred()
+      removes.push(d)
+      return d.promise
+    },
+  } as unknown as ModelManager<unknown>
+  return { manager, queries, installs, removes }
+}
+
+const progress = (loaded: number): ModelProgress => ({
+  loaded,
+  total: 100,
+  received: loaded,
+  toReceive: 100,
+  file: { url: 'u' },
+})
+
+describe('useModel', () => {
+  it('starts as null and resolves from isInstalled', async () => {
+    const { manager, queries } = fakeManager()
+    const m = useModel(manager, spec('a'))
+    expect(m.installed.value).toBeNull()
+    queries[0].d.resolve(false)
+    await flush()
+    expect(m.installed.value).toBe(false)
+  })
+
+  it('install sets installing and progress, then installed', async () => {
+    const { manager, queries, installs } = fakeManager()
+    const m = useModel(manager, spec('a'))
+    queries[0].d.resolve(false)
+    await flush()
+    const p = m.install()
+    expect(m.installing.value).toBe(true)
+    expect(m.install()).toBe(p)
+    installs[0].onProgress?.(progress(40))
+    expect(m.progress.value?.loaded).toBe(40)
+    installs[0].d.resolve()
+    await p
+    expect(m.installed.value).toBe(true)
+    expect(m.installing.value).toBe(false)
+    expect(m.progress.value).toBeNull()
+    expect(m.error.value).toBeNull()
+  })
+
+  it('stores a failure in error without rejecting', async () => {
+    const { manager, installs } = fakeManager()
+    const m = useModel(manager, spec('a'))
+    const p = m.install()
+    const boom = new Error('boom')
+    installs[0].d.reject(boom)
+    await p
+    expect(m.error.value).toBe(boom)
+    expect(m.installing.value).toBe(false)
+  })
+
+  it('cancel is not an error', async () => {
+    const { manager, installs } = fakeManager()
+    const m = useModel(manager, spec('a'))
+    const p = m.install()
+    m.cancel()
+    await p
+    expect(installs[0].signal?.aborted).toBe(true)
+    expect(m.installing.value).toBe(false)
+    expect(m.error.value).toBeNull()
+  })
+
+  it('re-queries when the model id changes and ignores stale results', async () => {
+    const { manager, queries } = fakeManager()
+    const model = ref(spec('a'))
+    const m = useModel(manager, model)
+    model.value = spec('b')
+    await flush()
+    expect(queries.map((q) => q.id)).toEqual(['a', 'b'])
+    queries[1].d.resolve(true)
+    await flush()
+    queries[0].d.resolve(false)
+    await flush()
+    expect(m.installed.value).toBe(true)
+  })
+
+  it('cancels a running install when the id changes', async () => {
+    const { manager, installs } = fakeManager()
+    const model = ref(spec('a'))
+    const m = useModel(manager, () => model.value)
+    const p = m.install()
+    model.value = spec('b')
+    await flush()
+    await p
+    expect(installs[0].signal?.aborted).toBe(true)
+    expect(m.installing.value).toBe(false)
+  })
+
+  it('stopping the scope aborts the install', async () => {
+    const { manager, installs } = fakeManager()
+    const scope = effectScope()
+    const m = scope.run(() => useModel(manager, spec('a')))!
+    const p = m.install()
+    scope.stop()
+    await p
+    expect(installs[0].signal?.aborted).toBe(true)
+  })
+
+  it('remove sets installed false and errors go to error', async () => {
+    const { manager, removes } = fakeManager()
+    const m = useModel(manager, spec('a'))
+    const p = m.remove()
+    removes[0].resolve()
+    await p
+    expect(m.installed.value).toBe(false)
+    const p2 = m.remove()
+    const boom = new Error('x')
+    removes[1].reject(boom)
+    await p2
+    expect(m.error.value).toBe(boom)
+  })
+
+  it('refresh re-queries', async () => {
+    const { manager, queries } = fakeManager()
+    const m = useModel(manager, spec('a'))
+    queries[0].d.resolve(false)
+    await flush()
+    const p = m.refresh()
+    queries[1].d.resolve(true)
+    await p
+    expect(m.installed.value).toBe(true)
+  })
+})
