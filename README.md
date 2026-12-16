@@ -62,7 +62,8 @@ interface ModelSpec { id: string; files: readonly ModelFile[] }
 
 - `bytes` is the exact size. While downloading, the download fails as soon as more bytes arrive than declared, and fails at the end if fewer arrive. `Content-Length` is used only for progress and to size the buffer. A download is validated only against `bytes`.
 - `sha256` is a hex string. It is checked at the end of the download. A mismatch throws `IntegrityError` and nothing is kept.
-- `key` is the name the file is stored under. The default is the URL for the cache store, and the last segment of the URL path (decoded, no query) for OPFS. If an OPFS name cannot be derived from the URL, give the file a `key`.
+- `key` is the name the file is stored under. The default is the URL for the cache store, and the last segment of the URL path (decoded, no query) for OPFS. A relative URL is resolved against the page. If an OPFS name cannot be derived from the URL, give the file a `key`.
+- With OPFS, two files of one model cannot share a name. For example, `unet/model.onnx` and `vae_decoder/model.onnx` would both be stored as `model.onnx`. `install` rejects with a `TypeError` before it downloads anything. Set `key` on one of them.
 - A model is installed only when all its files are present.
 
 ### Manager
@@ -83,8 +84,8 @@ Methods:
 - `isInstalled(model)`: no network. `true` when every file is stored and valid. With OPFS and a marker, it only checks that the marker exists.
 - `install(model, { signal?, onProgress? })`: downloads what is missing.
 - `read(model, file)`: the stored file, or `null`.
-- `remove(model)`: deletes the model's files.
-- `clear()`: deletes everything in the store (the whole cache, or the store's root folder).
+- `remove(model)`: deletes the model's files. If an install of the model is running, it is cancelled first and `remove` waits for it to stop. Callers of that install get an `AbortError`.
+- `clear()`: deletes everything in the store (the whole cache, or the store's root folder). It cancels every running install first, in the same way.
 - `info(model)`: `{ installed, bytes, missing }`. `bytes` adds up only the declared sizes, so it is a lower bound. `missing` lists the files that are not stored.
 
 Files are downloaded one after another, not in parallel.
@@ -149,7 +150,7 @@ const { installed, installing, progress, error, install, cancel, remove, refresh
 
 `model` can be a value, a ref or a getter. All returned state is reactive.
 
-- `installed`: `null` until the first check finishes, then `true` or `false`.
+- `installed`: `null` until the first check finishes, then `true` or `false`. After `install()` it asks the store again, so it stays `false` if nothing could be kept (no Cache Storage, or a full quota).
 - `installing`, `progress` (the same object as `onProgress`, or `null`), `error`.
 - `install()` never rejects: read `error`. Calling it while installing returns the running promise.
 - `cancel()` stops the install. Cancelling is not a failure, so `error` stays `null`. The install is also cancelled when the component or effect scope is disposed.
@@ -162,7 +163,7 @@ const { installed, installing, progress, error, install, cancel, remove, refresh
 
 Uses Cache Storage (works in workers). Each file is read into memory (a preallocated buffer when the size is known), then put in the cache. Files are returned as `Uint8Array`.
 
-- The file is stored with a `Content-Length` header. `has` compares it with `bytes`. If they differ, the entry is deleted and the file counts as missing.
+- The file is stored with a `Content-Length` header. If `bytes` is set, `has` compares the two. If they differ, the entry is deleted and the file counts as missing. Without `bytes`, there is no comparison and any entry counts as present.
 - Entries without `Content-Length` (written by older code) count as present. Their size is checked when they are read, if `bytes` is set.
 - If the cache is full, the file is still returned and a warning is logged once. The model is not installed.
 
@@ -170,10 +171,13 @@ Uses Cache Storage (works in workers). Each file is read into memory (a prealloc
 
 Uses OPFS. Layout: `<root>/<model.id>/<file name>`. `root` can be `''` (the OPFS root) or a path like `'a/b'`. Each file is streamed to disk and returned as a `Blob`.
 
+A `model.id` with `/`, like `onnx-community/whisper-base`, becomes nested folders: `<root>/onnx-community/whisper-base/`. Empty segments are ignored. `remove` deletes only the last folder. An id that is empty, or that has a `.` or `..` segment, throws a `TypeError`.
+
 - By default a file named `download-complete` is written after the last file. The model is installed when it exists. Set `marker` to another name, or to `false` to turn it off.
 - With `marker: false`, the model is installed when every file is there and has the declared size. A file with no `bytes` counts as present only if it is not empty. A file that is legitimately empty needs `bytes: 0`.
-- With the marker, `isInstalled` and `read` only need the marker. `install` and `info().missing` compare each file's size with `bytes`, and a file without `bytes` counts as missing, so it is downloaded again.
-- When an install is interrupted, completed and validated files stay, and the partial file is removed. The marker is not written. A retry downloads only the missing or wrong files. A file that declares no `bytes` cannot be checked cheaply, so it is downloaded again.
+- With the marker, `isInstalled` only needs the marker. `read` needs the marker too, and if `bytes` is set the stored size must match it. `install` and `info().missing` compare each file's size with `bytes`, and a file without `bytes` counts as missing, so it is downloaded again.
+- Writing any file of a model first deletes the model's marker. A model that is being installed again reports not installed until the install finishes.
+- When an install is interrupted, completed and validated files stay. A partial new file is removed. A file that was already there keeps its previous content. The marker is not written. A retry downloads only the missing or wrong files. A file that declares no `bytes` cannot be checked cheaply, so it is downloaded again.
 - A full disk throws `StorageFullError` (it wraps the `QuotaExceededError`).
 - `clear()` on `opfsStore('')` throws. It would wipe the whole OPFS. Use `remove(model)` for one model, or a named root.
 
@@ -184,6 +188,8 @@ If `caches` or OPFS is not available (sandboxed iframes, some private modes), bo
 ### Your own store
 
 `ModelStore<R>` is a small public interface (`has`, `isComplete`, `write`, `markComplete`, `read`, `remove`, `clear`). Implement it to keep files somewhere else.
+
+Its `kind` is `'cache'` or `'opfs'`. Pick the one that matches how your store names files. With `'opfs'`, the manager expects a folder per model: it checks that file names do not repeat, and `fetchModelFile` needs a `modelId`. With `'cache'`, files are keyed by URL or `key`.
 
 ## Errors
 
@@ -216,11 +222,13 @@ const models = createModelManager({ store: opfsStore('') })
 const model = {
   id: 'supertonic-3',
   files: [
-    { url: 'https://example.com/onnx/tts.json', key: 'onnx__tts.json' },
-    { url: 'https://example.com/onnx/model.onnx', key: 'onnx__model.onnx' },
+    { url: 'https://example.com/onnx/tts.json', key: 'onnx__tts.json', bytes: 8_253 },
+    { url: 'https://example.com/onnx/vocoder.onnx', key: 'onnx__vocoder.onnx', bytes: 101_424_195 },
   ],
 }
 ```
+
+Set `bytes` on these files. `install` only skips a stored file when its size matches `bytes`, so without `bytes` every `install` downloads them again.
 
 A folder per model with no marker:
 
@@ -257,7 +265,7 @@ const voice = {
 }
 ```
 
-Old entries have no `Content-Length`, so they count as present and their size is checked on `read`. The sha256 is not recomputed for stored files.
+Old entries have no `Content-Length`, so they count as present. If `bytes` is set, their size is checked on `read`. The sha256 is not recomputed for stored files.
 
 ## Limits in 0.1
 
