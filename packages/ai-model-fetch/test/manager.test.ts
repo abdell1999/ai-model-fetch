@@ -564,3 +564,72 @@ describe('createModelManager with OPFS model ids', () => {
     expect(f.calls).toHaveLength(0)
   })
 })
+
+describe('0.1.2 fixes', () => {
+  const loose: ModelFile = { url: `${BASE}/loose.bin` }
+  const unsized: ModelSpec = { id: 'unsized', files: [a, loose] }
+  const unsizedRoutes = (): Record<string, FakeRoute> => ({ ...routes(), [loose.url]: { body: bytesOf(7, 4) } })
+
+  it('reinstalling an installed model offline keeps it installed when a file has no bytes', async () => {
+    const fs = fakeOpfs()
+    const f = fakeFetch(unsizedRoutes())
+    const store = opfsStore('models', { getDirectory: fs.getDirectory })
+    await createModelManager({ store, fetch: f }).install(unsized)
+
+    const offline = (() => Promise.reject(new TypeError('Failed to fetch'))) as unknown as typeof fetch
+    const manager = createModelManager({ store, fetch: offline })
+    await manager.install(unsized)
+
+    expect(await manager.isInstalled(unsized)).toBe(true)
+    expect([...(await toBytes(await manager.read(unsized, loose)))!]).toEqual([...bytesOf(7, 4)])
+  })
+
+  it('reinstalling an installed model still repairs a damaged file that declares bytes', async () => {
+    const fs = fakeOpfs()
+    const f = fakeFetch(unsizedRoutes())
+    const manager = createModelManager({ store: opfsStore('models', { getDirectory: fs.getDirectory }), fetch: f })
+    await manager.install(unsized)
+    fs.seed('models/unsized/a.bin', bytesOf(3, 9))
+    const before = f.calls.length
+
+    await manager.install(unsized)
+
+    expect(f.calls.slice(before).map((c) => c.url)).toEqual([a.url])
+    expect([...(await toBytes(await manager.read(unsized, a)))!]).toEqual([...bytesOf(10, 1)])
+  })
+
+  it('an OPFS file named like the completion marker is refused before any request', async () => {
+    const f = fakeFetch(routes())
+    const manager = createModelManager({ store: opfsStore('models', { getDirectory: fakeOpfs().getDirectory }), fetch: f })
+    const clash: ModelSpec = { id: 'clash', files: [a, { ...b, key: 'download-complete' }] }
+    await expect(manager.install(clash)).rejects.toThrow(/completion marker/)
+    expect(f.calls).toHaveLength(0)
+  })
+
+  it('the marker name is free when the marker is disabled', async () => {
+    const f = fakeFetch(routes())
+    const store = opfsStore('models', { getDirectory: fakeOpfs().getDirectory, marker: false })
+    const named: ModelSpec = { id: 'named', files: [{ ...a, key: 'download-complete' }] }
+    await createModelManager({ store, fetch: f }).install(named)
+    expect(f.calls).toHaveLength(1)
+  })
+
+  it('an OPFS key with "/" is refused before any request', async () => {
+    const f = fakeFetch(routes())
+    const manager = createModelManager({ store: opfsStore('models', { getDirectory: fakeOpfs().getDirectory }), fetch: f })
+    const nested: ModelSpec = { id: 'nested', files: [{ ...a, key: 'onnx/a.bin' }] }
+    await expect(manager.install(nested)).rejects.toThrow(/contains "\/"/)
+    await expect(fetchModelFile({ ...a, key: 'onnx/a.bin' }, {
+      store: opfsStore('models', { getDirectory: fakeOpfs().getDirectory }), modelId: 'nested', fetch: f,
+    })).rejects.toThrow(TypeError)
+    expect(f.calls).toHaveLength(0)
+  })
+
+  it('fetchModelFile is typed by its store', async () => {
+    const f = fakeFetch(routes())
+    const bytes: Uint8Array = await fetchModelFile(a, { fetch: f })
+    const cached: Uint8Array = await fetchModelFile(b, { store: cacheStore('t', { caches: fakeCaches() }), fetch: f })
+    const blob: Blob = await fetchModelFile(c, { store: opfsStore('t', { getDirectory: fakeOpfs().getDirectory }), modelId: 'm', fetch: f })
+    expect(bytes.byteLength + cached.byteLength + blob.size).toBe(60)
+  })
+})

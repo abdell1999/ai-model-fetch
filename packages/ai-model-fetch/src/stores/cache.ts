@@ -28,37 +28,45 @@ function tryAlloc(size: number): Uint8Array | null {
 /**
  * Reads the body into one buffer. When the size is known it tries to reserve exactly `total`
  * bytes (so a multi-GB file is held once, never twice), then `min(total, MAX_PREALLOC)`, then
- * falls back to joining chunks. A buffer that turns out too small grows by doubling. The result
- * is always exactly the size of what was read. `alloc` is injectable for tests. Internal.
+ * falls back to joining chunks. A buffer that turns out too small grows by doubling, but not
+ * past `total` while the body still fits in it; if the allocator refuses to grow, the bytes read
+ * so far become the first chunk to join. The result is always exactly the size of what was read.
+ * `alloc` is injectable for tests. Internal.
  */
 export async function collect(body: DownloadBody, alloc: (size: number) => Uint8Array | null = tryAlloc): Promise<Uint8Array> {
   const total = body.total
-  let first: Uint8Array | null = null
-  if (total !== null && Number.isFinite(total) && total >= 0) {
-    first = alloc(total)
-    if (!first && total > MAX_PREALLOC) first = alloc(MAX_PREALLOC)
+  const known = total !== null && Number.isFinite(total) && total >= 0
+  let out: Uint8Array | null = null
+  if (known) {
+    out = alloc(total)
+    if (!out && total > MAX_PREALLOC) out = alloc(MAX_PREALLOC)
   }
-  if (first) {
-    let out = first
-    let loaded = 0
-    for await (const chunk of body.chunks) {
-      if (loaded + chunk.byteLength > out.byteLength) {
-        const grown = new Uint8Array(Math.max(out.byteLength * 2, loaded + chunk.byteLength))
+  let loaded = 0
+  // Chunks to join at the end, once there is no single buffer (`out` is null).
+  const parts: Uint8Array[] = []
+  for await (const chunk of body.chunks) {
+    if (out && loaded + chunk.byteLength > out.byteLength) {
+      const needed = loaded + chunk.byteLength
+      let size = Math.max(out.byteLength * 2, needed)
+      if (known && needed <= total && size > total) size = total
+      const grown = alloc(size)
+      if (grown) {
         grown.set(out.subarray(0, loaded))
         out = grown
+      } else {
+        parts.push(out.subarray(0, loaded))
+        out = null
       }
-      out.set(chunk, loaded)
-      loaded += chunk.byteLength
     }
-    return loaded === out.byteLength ? out : out.slice(0, loaded)
+    if (out) out.set(chunk, loaded)
+    else parts.push(chunk)
+    loaded += chunk.byteLength
   }
-  const parts: Uint8Array[] = []
-  let loaded = 0
-  for await (const chunk of body.chunks) { parts.push(chunk); loaded += chunk.byteLength }
-  const out = new Uint8Array(loaded)
+  if (out) return loaded === out.byteLength ? out : out.slice(0, loaded)
+  const joined = new Uint8Array(loaded)
   let offset = 0
-  for (const part of parts) { out.set(part, offset); offset += part.byteLength }
-  return out
+  for (const part of parts) { joined.set(part, offset); offset += part.byteLength }
+  return joined
 }
 
 /** `globalThis.caches`, or null when absent or when reading the getter throws (sandboxed iframe, opaque origin). */

@@ -230,8 +230,8 @@ describe('collect preallocation', () => {
     const { collect } = await import('../src/stores/cache')
     const MiB = 1024 * 1024
     const asked: number[] = []
-    const alloc = (size: number) => { asked.push(size); return new Uint8Array(0) as Uint8Array | null }
-    // The fake buffer is empty, so it grows to fit; only the first request matters here.
+    // The first fake buffer is empty, so it grows to fit; only the first request matters here.
+    const alloc = (size: number) => { asked.push(size); return new Uint8Array(asked.length === 1 ? 0 : size) }
     await collect(body([new Uint8Array([1])], 300 * MiB), alloc)
     expect(asked[0]).toBe(300 * MiB)
   })
@@ -264,6 +264,25 @@ describe('collect preallocation', () => {
     const out = await collect(body([new Uint8Array([1, 2]), new Uint8Array([3])], 1000), alloc)
     expect(asked).toEqual([1000])
     expect([...out]).toEqual([1, 2, 3])
+  })
+
+  it('growing stops at the known total while the data still fits in it', async () => {
+    const { collect } = await import('../src/stores/cache')
+    const asked: number[] = []
+    // The first buffer is short on purpose; doubling it would ask for 12 bytes of a 10-byte file.
+    const alloc = (size: number) => { asked.push(size); return new Uint8Array(asked.length === 1 ? 6 : size) }
+    const out = await collect(body([new Uint8Array(4).fill(1), new Uint8Array(4).fill(2), new Uint8Array(2).fill(3)], 10), alloc)
+    expect(asked).toEqual([10, 10])
+    expect([...out]).toEqual([1, 1, 1, 1, 2, 2, 2, 2, 3, 3])
+  })
+
+  it('a refused growth joins the chunks instead of throwing', async () => {
+    const { collect } = await import('../src/stores/cache')
+    const asked: number[] = []
+    const alloc = (size: number) => { asked.push(size); return asked.length === 1 ? new Uint8Array(size) : null }
+    const out = await collect(body([new Uint8Array([1, 2, 3]), new Uint8Array([4, 5]), new Uint8Array([6])], 4), alloc)
+    expect(asked).toEqual([4, 8])
+    expect([...out]).toEqual([1, 2, 3, 4, 5, 6])
   })
 
   it('a first buffer smaller than the data grows by doubling', async () => {

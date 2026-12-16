@@ -27,8 +27,9 @@ export interface ModelManager<R> {
   info(model: ModelSpec): Promise<{ installed: boolean; bytes: number; missing: ModelFile[] }>
 }
 
-export interface FetchModelFileOptions {
-  store?: ModelStore<Uint8Array | Blob>
+export interface FetchModelFileOptions<R = Uint8Array | Blob> {
+  /** Where to keep the file. Without one the file is returned as bytes and not kept. */
+  store?: ModelStore<R>
   /** Required with an OPFS store (files live under the model's folder); ignored by the cache store. */
   modelId?: string
   signal?: AbortSignal
@@ -161,9 +162,15 @@ export function createModelManager<R>(opts: ModelManagerOptions<R>): ModelManage
     }
     await Promise.all([draining.get(model.id), clearing])
     check()
+    // In an installed model, a file without `bytes` cannot be checked, so it is trusted rather
+    // than downloaded again: reinstalling offline must not unmark a working model. Files with
+    // `bytes` are still checked, and a damaged one is downloaded again.
+    const complete = await store.isComplete(model)
+    check()
     const plan: { file: ModelFile; cached: boolean }[] = []
     for (const file of model.files) {
-      plan.push({ file, cached: await store.has(model.id, file) })
+      const cached = (complete && file.bytes === undefined) || (await store.has(model.id, file))
+      plan.push({ file, cached })
       check()
     }
     const tracker = createProgressTracker(plan, emit)
@@ -227,8 +234,11 @@ export function createModelManager<R>(opts: ModelManagerOptions<R>): ModelManage
   function install(model: ModelSpec, callOpts: InstallOptions = {}): Promise<void> {
     const { signal, onProgress } = callOpts
     if (signal?.aborted) return Promise.reject(abortError())
-    if (store.kind === 'opfs') {
-      try { checkOpfsNames(model) } catch (error) { return Promise.reject(error) }
+    try {
+      if (store.check) store.check(model)
+      else if (store.kind === 'opfs') checkOpfsNames(model)
+    } catch (error) {
+      return Promise.reject(error)
     }
     const flight = inFlight.get(model.id) ?? start(model)
     flight.waiting++
@@ -312,6 +322,9 @@ export function createModelManager<R>(opts: ModelManagerOptions<R>): ModelManage
  * read back without network access; otherwise it is downloaded, kept and returned.
  * `onProgress` fires at once, then at most every 250 ms, and always last with `loaded === total`.
  */
+export function fetchModelFile(file: ModelFile, opts?: FetchModelFileOptions<never> & { store?: undefined }): Promise<Uint8Array>
+export function fetchModelFile<R extends Uint8Array | Blob>(file: ModelFile, opts: FetchModelFileOptions<R> & { store: ModelStore<R> }): Promise<R>
+export function fetchModelFile(file: ModelFile, opts?: FetchModelFileOptions): Promise<Uint8Array | Blob>
 export function fetchModelFile(file: ModelFile, opts: FetchModelFileOptions = {}): Promise<Uint8Array | Blob> {
   return fetchModelFileWith(file, opts)
 }
@@ -326,8 +339,9 @@ export async function fetchModelFileWith(
   if (store?.kind === 'opfs' && !opts.modelId) {
     throw new TypeError('fetchModelFile: an OPFS store needs a modelId to know which folder the file goes in')
   }
-  if (store?.kind === 'opfs') {
-    // Same checks the store makes on write, but before any network access.
+  // Same checks the store makes on write, but before any network access.
+  if (store?.check) store.check({ id: opts.modelId ?? '', files: [file] })
+  else if (store?.kind === 'opfs') {
     opfsModelPath(opts.modelId!)
     opfsFileName(file)
   }

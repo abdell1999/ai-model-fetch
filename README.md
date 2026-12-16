@@ -119,7 +119,7 @@ const data = await fetchModelFile(file, {
   store: cacheStore('my-models-v1'),
   onProgress: (loaded, total) => console.log(loaded, total), // total is number | null
 })
-// data is Uint8Array | Blob. With cacheStore it is a Uint8Array.
+// data is a Uint8Array: the result type follows the store (Blob with opfsStore).
 ```
 
 - Without a `store`, it downloads and returns a `Uint8Array`.
@@ -173,9 +173,9 @@ Uses OPFS. Layout: `<root>/<model.id>/<file name>`. `root` can be `''` (the OPFS
 
 A `model.id` with `/`, like `onnx-community/whisper-base`, becomes nested folders: `<root>/onnx-community/whisper-base/`. Empty segments are ignored. `remove` deletes only the last folder. An id that is empty, or that has a `.` or `..` segment, throws a `TypeError`.
 
-- By default a file named `download-complete` is written after the last file. The model is installed when it exists. Set `marker` to another name, or to `false` to turn it off.
+- By default a file named `download-complete` is written after the last file. The model is installed when it exists. Set `marker` to another name, or to `false` to turn it off. A model file stored under the marker's name, or under a name with `/`, is refused with a `TypeError` before anything is downloaded.
 - With `marker: false`, the model is installed when every file is there and has the declared size. A file with no `bytes` counts as present only if it is not empty. A file that is legitimately empty needs `bytes: 0`.
-- With the marker, `isInstalled` only needs the marker. `read` needs the marker too, and if `bytes` is set the stored size must match it. `install` and `info().missing` compare each file's size with `bytes`, and a file without `bytes` counts as missing, so it is downloaded again.
+- With the marker, `isInstalled` only needs the marker. `read` needs the marker too, and if `bytes` is set the stored size must match it. `info().missing` compares each file's size with `bytes`, and lists a file without `bytes` as missing. `install` compares sizes too and downloads a damaged file again, but on an installed model it trusts a file without `bytes`, so installing again offline leaves the model installed.
 - Writing any file of a model first deletes the model's marker. A model that is being installed again reports not installed until the install finishes.
 - When an install is interrupted, completed and validated files stay. A partial new file is removed. A file that was already there keeps its previous content. The marker is not written. A retry downloads only the missing or wrong files. A file that declares no `bytes` cannot be checked cheaply, so it is downloaded again.
 - A full disk throws `StorageFullError` (it wraps the `QuotaExceededError`).
@@ -187,7 +187,7 @@ If `caches` or OPFS is not available (sandboxed iframes, some private modes), bo
 
 ### Your own store
 
-`ModelStore<R>` is a small public interface (`has`, `isComplete`, `write`, `markComplete`, `read`, `remove`, `clear`). Implement it to keep files somewhere else.
+`ModelStore<R>` is a small public interface (`has`, `isComplete`, `write`, `markComplete`, `read`, `remove`, `clear`, and an optional `check`). Implement it to keep files somewhere else. `check(model)` runs before any download and throws when the model cannot be stored as described.
 
 Its `kind` is `'cache'` or `'opfs'`. Pick the one that matches how your store names files. With `'opfs'`, the manager expects a folder per model: it checks that file names do not repeat, and `fetchModelFile` needs a `modelId`. With `'cache'`, files are keyed by URL or `key`.
 

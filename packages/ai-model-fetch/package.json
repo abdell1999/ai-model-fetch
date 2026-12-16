@@ -1,6 +1,6 @@
 {
   "name": "ai-model-fetch",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Download, verify and keep large AI model files in the browser: progress, stall timeout, cancel, size and sha256 checks, Cache Storage or OPFS.",
   "keywords": [
     "model",

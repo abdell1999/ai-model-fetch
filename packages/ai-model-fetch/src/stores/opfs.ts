@@ -41,6 +41,9 @@ export function opfsFileName(file: ModelFile): string {
   if (name === '' || name === '.' || name === '..') {
     throw new TypeError(`Cannot derive a file name from ${file.url}: give the file a key`)
   }
+  if (name.includes('/')) {
+    throw new TypeError(`The OPFS file name "${name}" for ${file.url} contains "/": use a key without it`)
+  }
   return name
 }
 
@@ -58,14 +61,19 @@ export function opfsModelPath(modelId: string): string[] {
 
 /**
  * Throws a TypeError when the model id is not a valid folder path, or when two files of
- * `model` would land on the same OPFS name, since the second would overwrite the first.
- * Runs before any network access. Internal.
+ * `model` would land on the same OPFS name, since the second would overwrite the first, or on
+ * the name of the completion marker. Runs before any network access. Internal.
  */
-export function checkOpfsNames(model: ModelSpec): void {
+export function checkOpfsNames(model: ModelSpec, marker: string | false = false): void {
   opfsModelPath(model.id)
   const seen = new Map<string, string>()
   for (const file of model.files) {
     const name = opfsFileName(file)
+    if (name === marker) {
+      throw new TypeError(
+        `Model ${model.id}: ${file.url} would be stored as "${name}", the name of the completion marker. Set a different key on it.`,
+      )
+    }
     const other = seen.get(name)
     if (other !== undefined) {
       throw new TypeError(
@@ -196,6 +204,9 @@ export function opfsStore(root: string, opts: OpfsStoreOptions = {}): ModelStore
 
   return {
     kind: 'opfs',
+    check(model: ModelSpec) {
+      checkOpfsNames(model, marker)
+    },
     has,
     async isComplete(model: ModelSpec) {
       try {

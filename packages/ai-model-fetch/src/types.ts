@@ -17,6 +17,11 @@ export interface ModelStore<R> {
    * A custom store picks the value that matches how it behaves.
    */
   readonly kind: 'cache' | 'opfs'
+  /**
+   * Optional. Throws (usually a `TypeError`) when `model` cannot be stored as described, for
+   * example two files that would share a name. Called before any network access.
+   */
+  check?(model: ModelSpec): void
   /** Stored and valid according to the cheap check (size, no hashing). */
   has(modelId: string, file: ModelFile): Promise<boolean>
   isComplete(model: ModelSpec): Promise<boolean>
