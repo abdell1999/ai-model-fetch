@@ -118,6 +118,25 @@ describe('cacheStore without storage', () => {
   })
 })
 
+describe('cacheStore with an inaccessible globalThis.caches', () => {
+  it('degrades to no storage when the getter throws', async () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'caches')
+    Object.defineProperty(globalThis, 'caches', {
+      configurable: true,
+      get() { throw new DOMException('denied', 'SecurityError') },
+    })
+    try {
+      const store = cacheStore('x')
+      expect(await store.has('m', file)).toBe(false)
+      const out = await store.write('m', file, body([bytesOf(6)], 6))
+      expect(out.byteLength).toBe(6)
+    } finally {
+      if (original) Object.defineProperty(globalThis, 'caches', original)
+      else delete (globalThis as { caches?: unknown }).caches
+    }
+  })
+})
+
 describe('cacheStore has/read validation', () => {
   it('has: wrong Content-Length gives false and deletes the entry', async () => {
     const caches = fakeCaches()

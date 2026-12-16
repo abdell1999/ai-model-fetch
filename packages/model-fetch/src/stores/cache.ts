@@ -38,14 +38,21 @@ async function collect(body: DownloadBody): Promise<Uint8Array> {
   return out
 }
 
+/** `globalThis.caches`, or null when absent or when reading the getter throws (sandboxed iframe, opaque origin). */
+function defaultStorage(): CacheStorage | null {
+  try {
+    return typeof globalThis.caches === 'undefined' ? null : globalThis.caches
+  } catch {
+    return null
+  }
+}
+
 /**
  * Keeps model files in Cache Storage (works in workers). Without storage (insecure context,
  * `caches: null`) or when the quota is full, files are still returned, just not kept.
  */
 export function cacheStore(name: string, opts: CacheStoreOptions = {}): ModelStore<Uint8Array> {
-  const storage: CacheStorage | null = opts.caches !== undefined
-    ? opts.caches
-    : (typeof globalThis.caches === 'undefined' ? null : globalThis.caches)
+  const storage: CacheStorage | null = opts.caches !== undefined ? opts.caches : defaultStorage()
   let warned = false
 
   async function open(): Promise<Cache | null> {
