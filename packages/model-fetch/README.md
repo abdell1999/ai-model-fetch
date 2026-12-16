@@ -2,7 +2,7 @@
 
 Download large AI model files in the browser, check them, and keep them for the next visit. No runtime dependencies.
 
-It handles the parts every app ends up rewriting: progress, a timeout for downloads that stop receiving data, cancel, size and sha256 checks, and "is this model installed?" for models made of several files. It stores files in Cache Storage or in the Origin Private File System (OPFS). It does not load or run models. You get bytes or a `Blob`.
+It covers progress, a timeout for downloads that stop receiving data, cancel, size and sha256 checks, and "is this model installed?" for models made of several files. It stores files in Cache Storage or in the Origin Private File System (OPFS). It does not load or run models. You get bytes or a `Blob`.
 
 It works in a page, a Web Worker, an offscreen document and an extension page.
 
@@ -60,7 +60,7 @@ interface ModelFile { url: string; bytes?: number; sha256?: string; key?: string
 interface ModelSpec { id: string; files: readonly ModelFile[] }
 ```
 
-- `bytes` is the exact size. While downloading, the download fails as soon as more bytes arrive than declared, and fails at the end if fewer arrive. Without `bytes`, the size comes from `Content-Length` when there is one.
+- `bytes` is the exact size. While downloading, the download fails as soon as more bytes arrive than declared, and fails at the end if fewer arrive. `Content-Length` is used only for progress and to size the buffer. A download is validated only against `bytes`.
 - `sha256` is a hex string. It is checked at the end of the download. A mismatch throws `IntegrityError` and nothing is kept.
 - `key` is the name the file is stored under. The default is the URL for the cache store, and the last segment of the URL path (decoded, no query) for OPFS. If an OPFS name cannot be derived from the URL, give the file a `key`.
 - A model is installed only when all its files are present.
@@ -80,7 +80,7 @@ createModelManager({ store, stallMs?, fetch?, init? })
 
 Methods:
 
-- `isInstalled(model)`: no network. `true` when every file is stored and valid.
+- `isInstalled(model)`: no network. `true` when every file is stored and valid. With OPFS and a marker, it only checks that the marker exists.
 - `install(model, { signal?, onProgress? })`: downloads what is missing.
 - `read(model, file)`: the stored file, or `null`.
 - `remove(model)`: deletes the model's files.
@@ -123,7 +123,7 @@ const data = await fetchModelFile(file, {
 
 - Without a `store`, it downloads and returns a `Uint8Array`.
 - With `cacheStore`, a file already stored (and valid) is returned without network access.
-- With `opfsStore`, pass `modelId`: the file goes in `<root>/<modelId>/`.
+- With `opfsStore`, pass `modelId`: the file goes in `<root>/<modelId>/`. Without it, `fetchModelFile` throws a `TypeError`.
 - Other options: `signal`, `stallMs`, `fetch`, `init`, same as above.
 - `onProgress(loaded, total | null)` uses the same 250 ms throttle. `total` is `null` while the size is unknown. The final event always has `loaded === total`, so `total` can go from `null` to a number at the end.
 - It returns the bytes whether or not they could be stored.
@@ -163,7 +163,7 @@ const { installed, installing, progress, error, install, cancel, remove, refresh
 Uses Cache Storage (works in workers). Each file is read into memory (a preallocated buffer when the size is known), then put in the cache. Files are returned as `Uint8Array`.
 
 - The file is stored with a `Content-Length` header. `has` compares it with `bytes`. If they differ, the entry is deleted and the file counts as missing.
-- Entries without `Content-Length` (written by older code) count as present. Their size is checked when they are read.
+- Entries without `Content-Length` (written by older code) count as present. Their size is checked when they are read, if `bytes` is set.
 - If the cache is full, the file is still returned and a warning is logged once. The model is not installed.
 
 ### `opfsStore(root, { marker?, getDirectory? })`
@@ -172,7 +172,7 @@ Uses OPFS. Layout: `<root>/<model.id>/<file name>`. `root` can be `''` (the OPFS
 
 - By default a file named `download-complete` is written after the last file. The model is installed when it exists. Set `marker` to another name, or to `false` to turn it off.
 - With `marker: false`, the model is installed when every file is there and has the declared size. A file with no `bytes` counts as present only if it is not empty. A file that is legitimately empty needs `bytes: 0`.
-- With the marker, a file is considered present once the marker exists.
+- With the marker, `isInstalled` and `read` only need the marker. `install` and `info().missing` compare each file's size with `bytes`, and a file without `bytes` counts as missing, so it is downloaded again.
 - When an install is interrupted, completed and validated files stay, and the partial file is removed. The marker is not written. A retry downloads only the missing or wrong files. A file that declares no `bytes` cannot be checked cheaply, so it is downloaded again.
 - A full disk throws `StorageFullError` (it wraps the `QuotaExceededError`).
 - `clear()` on `opfsStore('')` throws. It would wipe the whole OPFS. Use `remove(model)` for one model, or a named root.
@@ -264,7 +264,6 @@ Old entries have no `Content-Length`, so they count as present and their size is
 - Interrupted downloads are not resumed. A file that was cut starts again from zero. Files that were finished are kept.
 - Files download one at a time.
 - The sha256 is checked while downloading, not when reading stored files.
-- `bytes` and `sha256` are only as good as what you declare.
 
 ## Development
 
