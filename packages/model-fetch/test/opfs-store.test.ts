@@ -352,3 +352,73 @@ describe('opfsStore rewriting a file of a marked model', () => {
     expect(await store.isComplete(model)).toBe(true)
   })
 })
+
+describe('opfsStore file names from relative or broken URLs', () => {
+  it('resolves a relative URL against the page', async () => {
+    const fs = fakeOpfs()
+    const store = opfsStore('models', { getDirectory: fs.getDirectory })
+    await store.write('m', { url: '/assets/models/rel.bin' }, body([bytesOf(2)]))
+    await store.write('m', { url: 'voices/other.onnx?x=1' }, body([bytesOf(1)]))
+    expect(fs.tree()).toEqual({ 'models/m/rel.bin': 2, 'models/m/other.onnx': 1 })
+  })
+
+  it('without a page URL, a relative URL throws a TypeError that says to set key', async () => {
+    vi.stubGlobal('location', undefined)
+    try {
+      const store = opfsStore('models', { getDirectory: fakeOpfs().getDirectory })
+      const error = await store.write('m', { url: 'models/rel.bin' }, body([bytesOf(2)])).catch((e) => e)
+      expect(error).toBeInstanceOf(TypeError)
+      expect(String(error.message)).toContain('key')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('a malformed escape in the URL throws a TypeError that says to set key', async () => {
+    const store = opfsStore('models', { getDirectory: fakeOpfs().getDirectory })
+    const error = await store.write('m', { url: 'https://x.invalid/bad%E0%A4%A.bin' }, body([bytesOf(2)])).catch((e) => e)
+    expect(error).toBeInstanceOf(TypeError)
+    expect(String(error.message)).toContain('key')
+  })
+})
+
+describe('opfsStore model ids with slashes', () => {
+  const hub = 'onnx-community/whisper-base'
+  const spec: ModelSpec = { id: hub, files: [a] }
+
+  it('stores them in nested folders and finds them again', async () => {
+    const fs = fakeOpfs()
+    const store = opfsStore('models', { getDirectory: fs.getDirectory })
+    await store.write(hub, a, body([bytesOf(6, 5)], 6))
+    await store.markComplete(spec)
+    expect(fs.tree()).toEqual({
+      'models/onnx-community/whisper-base/a.bin': 6,
+      'models/onnx-community/whisper-base/download-complete': 2,
+    })
+    expect(await store.has(hub, a)).toBe(true)
+    expect(await store.isComplete(spec)).toBe(true)
+    expect(await bytesFrom((await store.read(hub, a))!)).toEqual([5, 5, 5, 5, 5, 5])
+  })
+
+  it('ignores empty segments, and remove deletes only the leaf folder', async () => {
+    const fs = fakeOpfs()
+    fs.seed('models/onnx-community/other/x.bin', bytesOf(1))
+    const store = opfsStore('models', { getDirectory: fs.getDirectory })
+    await store.write('/onnx-community//whisper-base/', a, body([bytesOf(6)], 6))
+    expect(Object.keys(fs.tree())).toContain('models/onnx-community/whisper-base/a.bin')
+    await store.remove(spec)
+    expect(fs.tree()).toEqual({ 'models/onnx-community/other/x.bin': 1 })
+    expect(fs.dirs()).toEqual(['models', 'models/onnx-community', 'models/onnx-community/other'])
+  })
+
+  it.each(['', '/', 'a/../b', './a', 'a/.'])('rejects the id %j with a TypeError', async (id) => {
+    const fs = fakeOpfs()
+    const store = opfsStore('models', { getDirectory: fs.getDirectory })
+    const error = await store.write(id, a, body([bytesOf(6)], 6)).catch((e) => e)
+    expect(error).toBeInstanceOf(TypeError)
+    expect(String(error.message)).toContain('model id')
+    await expect(store.remove({ id, files: [a] })).rejects.toThrow('model id')
+    expect(await store.has(id, a)).toBe(false)
+    expect(fs.tree()).toEqual({})
+  })
+})

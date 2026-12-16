@@ -152,7 +152,6 @@ async function load(page, base) {
   await page.waitForFunction(() => document.body.dataset.ready === '1')
 }
 
-/** Clears both stores (cache `mf-check`, OPFS root `mf-check`). */
 /** CHROMIUM_PATH if it exists, otherwise Playwright's own Chromium if installed, otherwise null. */
 function findChromium() {
   const fromEnv = process.env.CHROMIUM_PATH
@@ -189,6 +188,7 @@ function storeContents(page) {
   })
 }
 
+/** Clears both stores (cache `mf-check`, OPFS root `mf-check`). */
 function clearStores(page) {
   return page.evaluate(async () => {
     const m = await import('/dist/index.js')

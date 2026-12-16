@@ -21,9 +21,18 @@ export interface FakeOpfs {
 const notFound = (name: string) => new DOMException(`${name} was not found`, 'NotFoundError')
 const mismatch = (name: string) => new DOMException(`${name} is of the wrong kind`, 'TypeMismatchError')
 
+/** Like the real API: an entry name cannot be empty, `.`, `..`, or contain a path separator. */
+function checkName(name: string): void {
+  if (name === '' || name === '.' || name === '..' || /[/\\]/.test(name)) {
+    throw new TypeError(`Name is not allowed: ${JSON.stringify(name)}`)
+  }
+}
+
 /**
  * In-memory Origin Private File System. Models the parts of the real API that model-fetch uses:
- * NotFoundError / TypeMismatchError on lookups, writables that only commit on `close()`,
+ * NotFoundError / TypeMismatchError on lookups, TypeError on names that are empty, `.`, `..`
+ * or contain a separator, writables that only commit on `close()` (an aborted one leaves the
+ * file as it was),
  * `removeEntry` refusing non-empty directories without `recursive`, and a byte quota.
  */
 export function fakeOpfs(opts: { quotaBytes?: number } = {}): FakeOpfs {
@@ -106,6 +115,7 @@ export function fakeOpfs(opts: { quotaBytes?: number } = {}): FakeOpfs {
       kind: 'directory' as const,
       name,
       async getDirectoryHandle(n: string, o: { create?: boolean } = {}) {
+        checkName(n)
         let entry = node.entries.get(n)
         if (!entry) {
           if (!o.create) throw notFound(n)
@@ -116,6 +126,7 @@ export function fakeOpfs(opts: { quotaBytes?: number } = {}): FakeOpfs {
         return dirHandle(entry, n, child(n))
       },
       async getFileHandle(n: string, o: { create?: boolean } = {}) {
+        checkName(n)
         let entry = node.entries.get(n)
         if (!entry) {
           if (!o.create) throw notFound(n)
@@ -126,6 +137,7 @@ export function fakeOpfs(opts: { quotaBytes?: number } = {}): FakeOpfs {
         return fileHandle(node, n, child(n))
       },
       async removeEntry(n: string, o: { recursive?: boolean } = {}) {
+        checkName(n)
         const entry = node.entries.get(n)
         if (!entry) throw notFound(n)
         if (entry.kind === 'directory' && entry.entries.size > 0 && !o.recursive) {

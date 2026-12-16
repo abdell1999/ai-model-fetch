@@ -14,9 +14,30 @@ const errorName = (error: unknown) =>
 const isNotFound = (error: unknown) => errorName(error) === 'NotFoundError'
 const isQuota = (error: unknown) => errorName(error) === 'QuotaExceededError'
 
-/** `file.key`, or the last segment of the URL path, decoded and without the query. Internal. */
+/** The page URL, used to resolve relative file URLs; undefined outside a page or worker. */
+function baseUrl(): string | undefined {
+  try {
+    return globalThis.location?.href
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * `file.key`, or the last segment of the URL path, decoded and without the query. A relative
+ * URL is resolved against the page. Throws a TypeError that says to set `key` when no usable
+ * name comes out. Internal.
+ */
 export function opfsFileName(file: ModelFile): string {
-  const name = file.key ?? decodeURIComponent(new URL(file.url).pathname.split('/').pop() ?? '')
+  let name = file.key
+  if (name === undefined) {
+    try {
+      name = decodeURIComponent(new URL(file.url, baseUrl()).pathname.split('/').pop() ?? '')
+    } catch {
+      // Invalid URL (TypeError) or a malformed escape (URIError).
+      name = ''
+    }
+  }
   if (name === '' || name === '.' || name === '..') {
     throw new TypeError(`Cannot derive a file name from ${file.url}: give the file a key`)
   }
@@ -24,10 +45,24 @@ export function opfsFileName(file: ModelFile): string {
 }
 
 /**
- * Throws a TypeError when two files of `model` would land on the same OPFS name, since the
- * second would overwrite the first. Runs before any network access. Internal.
+ * Splits a model id on `/` into nested folders, ignoring empty segments. Throws a TypeError
+ * when nothing is left or a segment is `.` or `..`. Internal.
+ */
+export function opfsModelPath(modelId: string): string[] {
+  const path = modelId.split('/').filter(Boolean)
+  if (path.length === 0 || path.some((seg) => seg === '.' || seg === '..')) {
+    throw new TypeError(`Invalid model id ${JSON.stringify(modelId)} for OPFS: it needs a folder name, without "." or ".." segments`)
+  }
+  return path
+}
+
+/**
+ * Throws a TypeError when the model id is not a valid folder path, or when two files of
+ * `model` would land on the same OPFS name, since the second would overwrite the first.
+ * Runs before any network access. Internal.
  */
 export function checkOpfsNames(model: ModelSpec): void {
+  opfsModelPath(model.id)
   const seen = new Map<string, string>()
   for (const file of model.files) {
     const name = opfsFileName(file)
@@ -60,7 +95,7 @@ async function collectBlob(body: DownloadBody): Promise<Blob> {
 /**
  * Keeps model files in the Origin Private File System, streaming each one to disk so large
  * files are never held in memory. Layout: `<root>/<model.id>/<file name>`, plus a marker file
- * written by `markComplete`. Without OPFS, files are still returned as a Blob, just not kept.
+ * written by `markComplete`. A model id with `/` becomes nested folders. Without OPFS, files are still returned as a Blob, just not kept.
  */
 export function opfsStore(root: string, opts: OpfsStoreOptions = {}): ModelStore<Blob> {
   const getDirectory = opts.getDirectory !== undefined ? opts.getDirectory : defaultGetDirectory()
@@ -88,7 +123,7 @@ export function opfsStore(root: string, opts: OpfsStoreOptions = {}): ModelStore
   /** The model folder for lookups: null when there is no storage or it does not exist. Throws on other errors. */
   async function findModelDir(modelId: string) {
     const start = await base()
-    return start ? walk(start, [...rootPath, modelId], false) : null
+    return start ? walk(start, [...rootPath, ...opfsModelPath(modelId)], false) : null
   }
 
   async function sizeOf(dir: FileSystemDirectoryHandle, name: string): Promise<number> {
@@ -177,19 +212,22 @@ export function opfsStore(root: string, opts: OpfsStoreOptions = {}): ModelStore
       }
     },
     async write(modelId, file, body) {
-      const name = opfsFileName(file) // fails before reading the body
+      // Both fail before reading the body.
+      const name = opfsFileName(file)
+      const path = opfsModelPath(modelId)
       const start = await base()
       if (!start) return collectBlob(body)
-      const dir = (await walk(start, [...rootPath, modelId], true))!
+      const dir = (await walk(start, [...rootPath, ...path], true))!
       await unmark(dir)
       const handle = await writeFile(dir, name, body.chunks)
       return handle.getFile()
     },
     async markComplete(model) {
       if (marker === false) return
+      const path = opfsModelPath(model.id)
       const start = await base()
       if (!start) return
-      const dir = (await walk(start, [...rootPath, model.id], true))!
+      const dir = (await walk(start, [...rootPath, ...path], true))!
       await writeFile(dir, marker, (async function* () { yield new TextEncoder().encode('ok') })())
     },
     async read(modelId, file) {
@@ -208,7 +246,9 @@ export function opfsStore(root: string, opts: OpfsStoreOptions = {}): ModelStore
       }
     },
     async remove(model) {
-      await removeChild(rootPath, model.id)
+      const path = opfsModelPath(model.id)
+      // Only the leaf folder: a parent such as `onnx-community/` may hold other models.
+      await removeChild([...rootPath, ...path.slice(0, -1)], path[path.length - 1])
     },
     async clear() {
       if (rootPath.length === 0) throw new TypeError('opfsStore: clear() needs a root folder; it would wipe the whole OPFS')

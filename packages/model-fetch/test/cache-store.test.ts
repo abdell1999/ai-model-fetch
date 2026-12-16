@@ -201,3 +201,46 @@ describe('cacheStore model-level operations', () => {
     expect(caches.names()).not.toContain(NAME)
   })
 })
+
+describe('collect preallocation', () => {
+  it('a huge or bogus total does not throw and the result is exact', async () => {
+    const store = cacheStore(NAME, { caches: fakeCaches() })
+    const out = await store.write('m', file, body([new Uint8Array([1, 2]), new Uint8Array([3])], Number.MAX_SAFE_INTEGER))
+    expect([...out]).toEqual([1, 2, 3])
+  })
+
+  it('a total the allocator rejects falls back to growing', async () => {
+    const { collect } = await import('../src/stores/cache')
+    const Real = globalThis.Uint8Array
+    let refused = 0
+    const spy = vi.spyOn(globalThis, 'Uint8Array').mockImplementation(function (this: unknown, ...args: unknown[]) {
+      if (args[0] === 100) { refused++; throw new RangeError('Array buffer allocation failed') }
+      return Reflect.construct(Real, args)
+    } as never)
+    try {
+      const out = await collect(body([new Real([1, 2]), new Real([3])], 100))
+      expect(refused).toBe(1)
+      expect([...out]).toEqual([1, 2, 3])
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('above the cap starts at the cap and grows by doubling', async () => {
+    const { collect } = await import('../src/stores/cache')
+    const sizes: number[] = []
+    const Real = globalThis.Uint8Array
+    const spy = vi.spyOn(globalThis, 'Uint8Array').mockImplementation(function (this: unknown, ...args: unknown[]) {
+      if (typeof args[0] === 'number') sizes.push(args[0])
+      return Reflect.construct(Real, args)
+    } as never)
+    try {
+      const parts = [new Real(4), new Real(4), new Real(4)]
+      const out = await collect(body(parts, 1000), 4)
+      expect(out.byteLength).toBe(12)
+      expect(sizes.slice(0, 3)).toEqual([4, 8, 16])
+    } finally {
+      spy.mockRestore()
+    }
+  })
+})

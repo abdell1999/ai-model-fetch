@@ -2,6 +2,16 @@
   "name": "model-fetch",
   "version": "0.1.0",
   "description": "Download, verify and keep large AI model files in the browser: progress, stall timeout, cancel, size and sha256 checks, Cache Storage or OPFS.",
+  "keywords": [
+    "model",
+    "download",
+    "cache",
+    "opfs",
+    "onnx",
+    "progress",
+    "browser",
+    "ai"
+  ],
   "license": "MIT",
   "author": "Abdellah (abdell1999)",
   "repository": {

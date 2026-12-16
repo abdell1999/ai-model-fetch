@@ -10,6 +10,12 @@ export interface DownloadBody {
 }
 
 export interface ModelStore<R> {
+  /**
+   * How the store lays files out, which tells the manager what to check before downloading.
+   * `'opfs'` stores need a `modelId` and keep each model in its own folder, so two files of a
+   * model must not share a file name. `'cache'` stores key each file by its URL, or by `key`.
+   * A custom store picks the value that matches how it behaves.
+   */
   readonly kind: 'cache' | 'opfs'
   /** Guardado y válido según la comprobación barata (ver Tareas 4 y 5). */
   has(modelId: string, file: ModelFile): Promise<boolean>

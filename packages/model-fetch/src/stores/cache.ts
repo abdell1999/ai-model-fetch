@@ -12,11 +12,29 @@ function parseLength(value: string | null): number | null {
   return Number.isFinite(n) && n >= 0 ? n : null
 }
 
-/** Reads the body, preallocating when the size is known and growing when it was wrong. */
-export async function collect(body: DownloadBody): Promise<Uint8Array> {
+/** Largest buffer `collect` allocates up front: a bogus `total` must not cost more than this. */
+const MAX_PREALLOC = 256 * 1024 * 1024
+
+/** `new Uint8Array(size)`, or null when the allocator refuses it. */
+function tryAlloc(size: number): Uint8Array | null {
+  try {
+    return new Uint8Array(size)
+  } catch (error) {
+    if (error instanceof RangeError) return null
+    throw error
+  }
+}
+
+/**
+ * Reads the body, preallocating when the size is known and growing when it was wrong.
+ * The first buffer is at most `maxPrealloc` bytes; past that it grows by doubling. The result
+ * is always exactly the size of what was read. Internal.
+ */
+export async function collect(body: DownloadBody, maxPrealloc = MAX_PREALLOC): Promise<Uint8Array> {
   const total = body.total
-  if (total !== null && Number.isFinite(total) && total >= 0) {
-    let out = new Uint8Array(total)
+  const first = total !== null && Number.isFinite(total) && total >= 0 ? tryAlloc(Math.min(total, maxPrealloc)) : null
+  if (first) {
+    let out = first
     let loaded = 0
     for await (const chunk of body.chunks) {
       if (loaded + chunk.byteLength > out.byteLength) {

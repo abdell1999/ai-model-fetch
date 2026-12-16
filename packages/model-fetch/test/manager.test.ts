@@ -383,11 +383,19 @@ describe('fetchModelFile', () => {
   })
 
   it('releases the response when the store fails before reading the body', async () => {
+    const f = fakeFetch(routes())
+    const failure = new Error('store refused')
+    const store: ModelStore<Uint8Array> = { ...cacheStore('models', { caches: fakeCaches() }), write: async () => { throw failure } }
+    await expect(fetchModelFile(a, { fetch: f, store })).rejects.toBe(failure)
+    expect(f.calls[0].cancelled || (f.calls[0].init?.signal as AbortSignal).aborted).toBe(true)
+  })
+
+  it('with opfsStore, a URL without a file name and no key throws TypeError before any request', async () => {
     const bad: ModelFile = { url: `${BASE}/`, bytes: 3 }
     const f = fakeFetch({ [bad.url]: { body: bytesOf(3, 1) } })
     const store = opfsStore('models', { getDirectory: fakeOpfs().getDirectory })
     await expect(fetchModelFile(bad, { fetch: f, store, modelId: 'x' })).rejects.toBeInstanceOf(TypeError)
-    expect(f.calls[0].cancelled || (f.calls[0].init?.signal as AbortSignal).aborted).toBe(true)
+    expect(f.calls).toHaveLength(0)
   })
 })
 
@@ -533,5 +541,26 @@ describe('createModelManager remove and clear during an install', () => {
     await expect(p).rejects.toMatchObject({ name: 'AbortError' })
     expect(fs.tree()).toEqual({})
     expect(fs.dirs()).toEqual(['models'])
+  })
+})
+
+describe('fetchModelFile with a custom store', () => {
+  it('passes modelId through to stores that are not OPFS', async () => {
+    const inner = cacheStore('models', { caches: fakeCaches() })
+    const store: ModelStore<Uint8Array> = { ...inner }
+    const has = vi.spyOn(store, 'has')
+    const write = vi.spyOn(store, 'write')
+    await fetchModelFile(a, { fetch: fakeFetch(routes()), store, modelId: 'tiny' })
+    expect(has.mock.calls[0][0]).toBe('tiny')
+    expect(write.mock.calls[0][0]).toBe('tiny')
+  })
+})
+
+describe('createModelManager with OPFS model ids', () => {
+  it('rejects an id with a ".." segment before any request', async () => {
+    const f = fakeFetch(routes())
+    const manager = createModelManager({ store: opfsStore('models', { getDirectory: fakeOpfs().getDirectory }), fetch: f })
+    await expect(manager.install({ id: 'a/../b', files: [a] })).rejects.toBeInstanceOf(TypeError)
+    expect(f.calls).toHaveLength(0)
   })
 })

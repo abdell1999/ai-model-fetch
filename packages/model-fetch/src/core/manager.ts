@@ -1,5 +1,5 @@
 import { collect } from '../stores/cache'
-import { checkOpfsNames } from '../stores/opfs'
+import { checkOpfsNames, opfsFileName, opfsModelPath } from '../stores/opfs'
 import type { DownloadBody, ModelFile, ModelProgress, ModelSpec, ModelStore } from '../types'
 import { downloadChunks } from './download'
 import { createProgressTracker, createThrottle } from './progress'
@@ -326,8 +326,13 @@ export async function fetchModelFileWith(
   if (store?.kind === 'opfs' && !opts.modelId) {
     throw new TypeError('fetchModelFile: an OPFS store needs a modelId to know which folder the file goes in')
   }
+  if (store?.kind === 'opfs') {
+    // Same checks the store makes on write, but before any network access.
+    opfsModelPath(opts.modelId!)
+    opfsFileName(file)
+  }
   if (signal?.aborted) throw abortError('Download cancelled')
-  const modelId = store?.kind === 'opfs' ? opts.modelId! : ''
+  const modelId = opts.modelId ?? ''
 
   if (store && (await store.has(modelId, file))) {
     const hit = await store.read(modelId, file)
