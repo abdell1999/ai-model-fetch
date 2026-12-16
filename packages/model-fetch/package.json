@@ -32,7 +32,8 @@
     "build": "tsup",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "lint": "publint && attw --pack . --profile esm-only"
+    "lint": "publint && attw --pack . --profile esm-only",
+    "browser-check": "node scripts/browser-check.mjs"
   },
   "peerDependencies": {
     "vue": "^3.4"
@@ -47,6 +48,7 @@
     "@types/node": "^22",
     "@vue/test-utils": "^2.6.0",
     "happy-dom": "^21.0.4",
+    "playwright-core": "^1.66.0",
     "publint": "^0.3.25",
     "tsup": "^9.0.0",
     "typescript": "~5.8.3",
