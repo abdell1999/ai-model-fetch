@@ -323,3 +323,32 @@ describe('opfsStore read checks the size', () => {
     expect(await store.read('m', { url: a.url })).not.toBeNull()
   })
 })
+
+describe('opfsStore rewriting a file of a marked model', () => {
+  it('a failed rewrite keeps the previous file and clears the marker', async () => {
+    const fs = fakeOpfs()
+    const store = opfsStore('models', { getDirectory: fs.getDirectory })
+    await store.write('m', a, body([bytesOf(6, 1)], 6))
+    await store.write('m', b, body([bytesOf(3, 2)], 3))
+    await store.markComplete(model)
+    expect(await store.isComplete(model)).toBe(true)
+
+    const error = new IntegrityError(a.url)
+    await expect(store.write('m', a, failingBody(error))).rejects.toBe(error)
+
+    expect(fs.aborts).toEqual(['models/m/a.bin'])
+    expect(fs.tree()).toEqual({ 'models/m/a.bin': 6, 'models/m/b.bin': 3 })
+    expect(await store.has('m', a)).toBe(true)
+    expect(await store.isComplete(model)).toBe(false)
+  })
+
+  it('a successful rewrite also clears the marker until markComplete runs again', async () => {
+    const fs = fakeOpfs()
+    const store = opfsStore('models', { getDirectory: fs.getDirectory })
+    await store.markComplete(model)
+    await store.write('m', a, body([bytesOf(6)], 6))
+    expect(await store.isComplete(model)).toBe(false)
+    await store.markComplete(model)
+    expect(await store.isComplete(model)).toBe(true)
+  })
+})

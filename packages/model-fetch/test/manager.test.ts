@@ -439,3 +439,26 @@ describe('createModelManager with OPFS file names', () => {
     expect([...(await toBytes(await manager.read(sd, unet)))!]).toEqual([...bytesOf(4, 1)])
   })
 })
+
+describe('createModelManager re-installing over a marked OPFS model', () => {
+  it('a failed re-download leaves the model not installed and keeps the good files', async () => {
+    const fs = fakeOpfs()
+    const r = routes()
+    const f = fakeFetch(r)
+    const manager = createModelManager({ store: opfsStore('models', { getDirectory: fs.getDirectory }), fetch: f })
+    await manager.install(model)
+    fs.seed('models/tiny/c.bin', bytesOf(5, 9)) // damaged after the install
+    r[c.url] = { ...r[c.url], failAfter: 8 }
+
+    await expect(manager.install(model)).rejects.toThrow()
+
+    expect(await manager.isInstalled(model)).toBe(false)
+    expect(fs.tree()['models/tiny/b.bin']).toBe(20)
+    expect(fs.tree()['models/tiny/c.bin']).toBe(5) // the old copy stays: an aborted writable commits nothing
+    expect(await manager.read(model, b)).toBeNull()
+    r[c.url] = routes()[c.url]
+    await manager.install(model)
+    expect(await manager.isInstalled(model)).toBe(true)
+    expect([...(await toBytes(await manager.read(model, c)))!]).toEqual([...bytesOf(30, 3)])
+  })
+})

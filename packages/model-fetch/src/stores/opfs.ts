@@ -105,8 +105,13 @@ export function opfsStore(root: string, opts: OpfsStoreOptions = {}): ModelStore
     }
   }
 
-  /** Streams `chunks` into `<dir>/<name>`; on any failure aborts, removes the entry and rethrows. */
+  /**
+   * Streams `chunks` into `<dir>/<name>`. On any failure it aborts the writable and rethrows.
+   * A file this call created is removed; a file that was already there keeps its previous
+   * content, since a writable only commits on `close()`.
+   */
   async function writeFile(dir: FileSystemDirectoryHandle, name: string, chunks: AsyncIterable<Uint8Array>) {
+    const existed = await exists(dir, name)
     const handle = await dir.getFileHandle(name, { create: true })
     let writable: FileSystemWritableFileStream | undefined
     try {
@@ -115,10 +120,20 @@ export function opfsStore(root: string, opts: OpfsStoreOptions = {}): ModelStore
       await writable.close()
     } catch (error) {
       if (writable) await writable.abort().catch(() => {})
-      await dir.removeEntry(name).catch(() => {})
+      if (!existed) await dir.removeEntry(name).catch(() => {})
       throw isQuota(error) ? new StorageFullError(error) : error
     }
     return handle
+  }
+
+  /** Removes the marker, so a model whose files are changing is never reported complete. */
+  async function unmark(dir: FileSystemDirectoryHandle) {
+    if (marker === false) return
+    try {
+      await dir.removeEntry(marker)
+    } catch (error) {
+      if (!isNotFound(error)) throw error
+    }
   }
 
   async function removeChild(parentPath: string[], name: string) {
@@ -166,6 +181,7 @@ export function opfsStore(root: string, opts: OpfsStoreOptions = {}): ModelStore
       const start = await base()
       if (!start) return collectBlob(body)
       const dir = (await walk(start, [...rootPath, modelId], true))!
+      await unmark(dir)
       const handle = await writeFile(dir, name, body.chunks)
       return handle.getFile()
     },
