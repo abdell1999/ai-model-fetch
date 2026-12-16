@@ -1,2 +1,8 @@
 export * from './types'
 export * from './errors'
+export { createModelManager, fetchModelFile } from './core/manager'
+export type { FetchModelFileOptions, InstallOptions, ModelManager, ModelManagerOptions } from './core/manager'
+export { cacheStore } from './stores/cache'
+export type { CacheStoreOptions } from './stores/cache'
+export { opfsStore } from './stores/opfs'
+export type { OpfsStoreOptions } from './stores/opfs'

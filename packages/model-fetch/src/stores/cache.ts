@@ -13,7 +13,7 @@ function parseLength(value: string | null): number | null {
 }
 
 /** Reads the body, preallocating when the size is known and growing when it was wrong. */
-async function collect(body: DownloadBody): Promise<Uint8Array> {
+export async function collect(body: DownloadBody): Promise<Uint8Array> {
   const total = body.total
   if (total !== null && Number.isFinite(total) && total >= 0) {
     let out = new Uint8Array(total)

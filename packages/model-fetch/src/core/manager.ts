@@ -1,0 +1,291 @@
+import { collect } from '../stores/cache'
+import type { DownloadBody, ModelFile, ModelProgress, ModelSpec, ModelStore } from '../types'
+import { downloadChunks } from './download'
+import { createProgressTracker } from './progress'
+
+export interface ModelManagerOptions<R> {
+  store: ModelStore<R>
+  /** Milliseconds without data before a download gives up. `0` disables it. Defaults to 30 s. */
+  stallMs?: number
+  fetch?: typeof fetch
+  /** Merged over `{ credentials: 'omit' }` for every request. */
+  init?: RequestInit
+}
+
+export interface InstallOptions {
+  signal?: AbortSignal
+  onProgress?: (p: ModelProgress) => void
+}
+
+export interface ModelManager<R> {
+  isInstalled(model: ModelSpec): Promise<boolean>
+  install(model: ModelSpec, opts?: InstallOptions): Promise<void>
+  read(model: ModelSpec, file: ModelFile): Promise<R | null>
+  remove(model: ModelSpec): Promise<void>
+  clear(): Promise<void>
+  info(model: ModelSpec): Promise<{ installed: boolean; bytes: number; missing: ModelFile[] }>
+}
+
+export interface FetchModelFileOptions {
+  store?: ModelStore<Uint8Array | Blob>
+  /** Required with an OPFS store (files live under the model's folder); ignored by the cache store. */
+  modelId?: string
+  signal?: AbortSignal
+  stallMs?: number
+  fetch?: typeof fetch
+  init?: RequestInit
+  onProgress?: (loaded: number, total: number | null) => void
+}
+
+function abortError(message = 'Install cancelled'): DOMException {
+  return new DOMException(message, 'AbortError')
+}
+
+interface CountedBody extends DownloadBody {
+  /** Releases the download if the store did not read it to the end (or at all). Safe to call twice. */
+  release(): Promise<void>
+}
+
+/** Passes `body` through, calling `onChunk` with the running byte count. Errors are rethrown. */
+function counted(body: DownloadBody, onChunk: (loaded: number) => void): CountedBody {
+  let inner: AsyncIterator<Uint8Array> | undefined
+  let finished = false
+  const open = () => (inner ??= body.chunks[Symbol.asyncIterator]())
+  const release = async () => {
+    if (finished) return
+    finished = true
+    await open().return?.()
+  }
+  let loaded = 0
+  const iterator: AsyncIterableIterator<Uint8Array> = {
+    async next() {
+      let r: IteratorResult<Uint8Array>
+      try {
+        r = await open().next()
+      } catch (error) {
+        finished = true
+        throw error
+      }
+      if (r.done) {
+        finished = true
+        return r
+      }
+      loaded += r.value.byteLength
+      try {
+        onChunk(loaded)
+      } catch (error) {
+        // A for-await loop does not call return() when next() throws: close the download here.
+        await release().catch(() => {})
+        throw error
+      }
+      return r
+    },
+    async return() {
+      await release()
+      return { done: true, value: undefined }
+    },
+    [Symbol.asyncIterator]() {
+      return this
+    },
+  }
+  let iterated = false
+  return {
+    total: body.total,
+    chunks: {
+      [Symbol.asyncIterator]() {
+        if (iterated) throw new TypeError('A download can only be iterated once')
+        iterated = true
+        return iterator
+      },
+    },
+    release,
+  }
+}
+
+/** Downloads `file` and hands it to `write`; the download is released if `write` fails without reading it all. */
+async function downloadInto<R>(
+  file: ModelFile,
+  opts: { fetch?: typeof fetch; init?: RequestInit; signal?: AbortSignal; stallMs?: number },
+  onChunk: (loaded: number, total: number | null) => void,
+  write: (body: DownloadBody) => Promise<R>,
+): Promise<{ result: R; size: number }> {
+  const body = await downloadChunks(file, opts)
+  let size = 0
+  const wrapped = counted(body, (loaded) => {
+    size = loaded
+    onChunk(loaded, body.total)
+  })
+  try {
+    return { result: await write(wrapped), size }
+  } catch (error) {
+    await wrapped.release().catch(() => {})
+    throw error
+  }
+}
+
+interface Flight {
+  promise: Promise<void>
+  controller: AbortController
+  /** Callers still waiting that could abort; a caller without a signal counts forever. */
+  waiting: number
+  listeners: Set<(p: ModelProgress) => void>
+  last: ModelProgress | null
+  /** `promise`, settled either way. */
+  settled: Promise<void>
+}
+
+export function createModelManager<R>(opts: ModelManagerOptions<R>): ModelManager<R> {
+  const { store } = opts
+  const inFlight = new Map<string, Flight>()
+  /** Runs whose callers all aborted, still winding down; a new install waits for them first. */
+  const draining = new Map<string, Promise<void>>()
+
+  async function run(model: ModelSpec, signal: AbortSignal, emit: (p: ModelProgress) => void): Promise<void> {
+    const check = () => {
+      if (signal.aborted) throw abortError()
+    }
+    await draining.get(model.id)
+    check()
+    const plan: { file: ModelFile; cached: boolean }[] = []
+    for (const file of model.files) {
+      plan.push({ file, cached: await store.has(model.id, file) })
+      check()
+    }
+    const tracker = createProgressTracker(plan, emit)
+    for (const { file, cached } of plan) {
+      check()
+      if (cached) {
+        tracker.fileDone(file, file.bytes ?? 0)
+        continue
+      }
+      const { size } = await downloadInto(
+        file,
+        { fetch: opts.fetch, init: opts.init, signal, stallMs: opts.stallMs },
+        (loaded) => tracker.onBytes(file, loaded),
+        (body) => store.write(model.id, file, body),
+      )
+      tracker.fileDone(file, size)
+    }
+    check()
+    await store.markComplete(model)
+    tracker.done()
+  }
+
+  function start(model: ModelSpec): Flight {
+    const flight: Flight = {
+      promise: undefined as unknown as Promise<void>,
+      controller: new AbortController(),
+      waiting: 0,
+      listeners: new Set(),
+      last: null,
+      settled: undefined as unknown as Promise<void>,
+    }
+    const emit = (p: ModelProgress) => {
+      flight.last = p
+      for (const listener of flight.listeners) {
+        try {
+          listener(p)
+        } catch (error) {
+          // One caller's broken callback must not fail the download the others share.
+          console.error('model-fetch: onProgress threw', error)
+        }
+      }
+    }
+    flight.promise = run(model, flight.controller.signal, emit)
+    // Every caller gets its own promise, so this one may have nobody left to handle it.
+    flight.settled = flight.promise.then(() => {}, () => {})
+    void flight.settled.then(() => {
+      if (inFlight.get(model.id) === flight) inFlight.delete(model.id)
+      if (draining.get(model.id) === flight.settled) draining.delete(model.id)
+    })
+    inFlight.set(model.id, flight)
+    return flight
+  }
+
+  function abandon(model: ModelSpec, flight: Flight): void {
+    flight.controller.abort()
+    if (inFlight.get(model.id) !== flight) return
+    inFlight.delete(model.id)
+    draining.set(model.id, flight.settled)
+  }
+
+  function install(model: ModelSpec, callOpts: InstallOptions = {}): Promise<void> {
+    const { signal, onProgress } = callOpts
+    if (signal?.aborted) return Promise.reject(abortError())
+    const flight = inFlight.get(model.id) ?? start(model)
+    flight.waiting++
+    if (onProgress) {
+      flight.listeners.add(onProgress)
+      if (flight.last) {
+        try { onProgress(flight.last) } catch (error) { console.error('model-fetch: onProgress threw', error) }
+      }
+    }
+    return new Promise<void>((resolve, reject) => {
+      let settled = false
+      const finish = () => {
+        settled = true
+        signal?.removeEventListener('abort', onAbort)
+        if (onProgress) flight.listeners.delete(onProgress)
+      }
+      const onAbort = () => {
+        if (settled) return
+        finish()
+        flight.waiting--
+        if (flight.waiting === 0) abandon(model, flight)
+        reject(abortError())
+      }
+      signal?.addEventListener('abort', onAbort, { once: true })
+      flight.promise.then(
+        () => { if (!settled) { finish(); resolve() } },
+        (error) => { if (!settled) { finish(); reject(error) } },
+      )
+    })
+  }
+
+  return {
+    isInstalled: (model) => store.isComplete(model),
+    install,
+    read: (model, file) => store.read(model.id, file),
+    remove: (model) => store.remove(model),
+    clear: () => store.clear(),
+    async info(model) {
+      const missing: ModelFile[] = []
+      for (const file of model.files) if (!(await store.has(model.id, file))) missing.push(file)
+      return {
+        installed: await store.isComplete(model),
+        bytes: model.files.reduce((sum, f) => sum + (f.bytes ?? 0), 0),
+        missing,
+      }
+    },
+  }
+}
+
+/**
+ * Downloads one file. Without a store it returns the bytes. With one, a file already kept is
+ * read back without network access; otherwise it is downloaded, kept and returned.
+ */
+export async function fetchModelFile(file: ModelFile, opts: FetchModelFileOptions = {}): Promise<Uint8Array | Blob> {
+  const { store, signal, onProgress } = opts
+  if (store?.kind === 'opfs' && !opts.modelId) {
+    throw new TypeError('fetchModelFile: an OPFS store needs a modelId to know which folder the file goes in')
+  }
+  if (signal?.aborted) throw abortError('Download cancelled')
+  const modelId = store?.kind === 'opfs' ? opts.modelId! : ''
+
+  if (store && (await store.has(modelId, file))) {
+    const hit = await store.read(modelId, file)
+    if (hit !== null) {
+      const size = hit instanceof Blob ? hit.size : hit.byteLength
+      onProgress?.(size, size)
+      return hit
+    }
+  }
+
+  const { result } = await downloadInto(
+    file,
+    { fetch: opts.fetch, init: opts.init, signal, stallMs: opts.stallMs },
+    (loaded, total) => onProgress?.(loaded, total),
+    (body) => (store ? store.write(modelId, file, body) : collect(body)),
+  )
+  return result
+}
