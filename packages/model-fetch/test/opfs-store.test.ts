@@ -194,6 +194,15 @@ describe('opfsStore with marker: false', () => {
     expect(await store.isComplete(voice)).toBe(false)
   })
 
+  it('an empty file without declared bytes (crash mid-download) is not complete and not readable', async () => {
+    const fs = fakeOpfs()
+    fs.seed('piper-custom/v/model.onnx', new Uint8Array(0))
+    const store = opfsStore('piper-custom', { getDirectory: fs.getDirectory, marker: false })
+    const onnx: ModelFile = { url: 'https://x.invalid/voices/model.onnx' }
+    expect(await store.isComplete({ id: 'v', files: [onnx] })).toBe(false)
+    expect(await store.read('v', onnx)).toBeNull()
+  })
+
   it('markComplete writes nothing and read needs no marker', async () => {
     const fs = fakeOpfs()
     const store = opfsStore('piper-custom', { getDirectory: fs.getDirectory, marker: false })

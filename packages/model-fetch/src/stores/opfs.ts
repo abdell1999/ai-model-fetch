@@ -134,8 +134,9 @@ export function opfsStore(root: string, opts: OpfsStoreOptions = {}): ModelStore
         if (!dir) return false
         if (marker !== false) return await exists(dir, marker)
         for (const file of model.files) {
-          const name = fileName(file)
-          if (file.bytes === undefined ? !(await exists(dir, name)) : (await sizeOf(dir, name)) !== file.bytes) return false
+          // Without bytes, an empty file is what a crashed write leaves behind: not present.
+          const size = await sizeOf(dir, fileName(file))
+          if (file.bytes === undefined ? size === 0 : size !== file.bytes) return false
         }
         return true
       } catch {
@@ -162,7 +163,10 @@ export function opfsStore(root: string, opts: OpfsStoreOptions = {}): ModelStore
         const dir = await findModelDir(modelId)
         if (!dir) return null
         if (marker !== false && !(await exists(dir, marker))) return null
-        return await (await dir.getFileHandle(fileName(file))).getFile()
+        const found = await (await dir.getFileHandle(fileName(file))).getFile()
+        // With no marker to vouch for it, an empty file without declared bytes is a crashed write.
+        if (marker === false && file.bytes === undefined && found.size === 0) return null
+        return found
       } catch {
         return null
       }
