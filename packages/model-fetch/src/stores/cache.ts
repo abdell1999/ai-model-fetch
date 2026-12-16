@@ -70,10 +70,12 @@ function defaultStorage(): CacheStorage | null {
  * `caches: null`) or when the quota is full, files are still returned, just not kept.
  */
 export function cacheStore(name: string, opts: CacheStoreOptions = {}): ModelStore<Uint8Array> {
-  const storage: CacheStorage | null = opts.caches !== undefined ? opts.caches : defaultStorage()
+  // Undefined means the default: look `caches` up on each call, not when the store was created.
+  const getStorage = (): CacheStorage | null => (opts.caches !== undefined ? opts.caches : defaultStorage())
   let warned = false
 
   async function open(): Promise<Cache | null> {
+    const storage = getStorage()
     if (!storage) return null
     try { return await storage.open(name) } catch { return null }
   }
@@ -142,6 +144,7 @@ export function cacheStore(name: string, opts: CacheStoreOptions = {}): ModelSto
       await Promise.all(model.files.map(file => cache.delete(keyOf(file)).catch(() => false)))
     },
     async clear() {
+      const storage = getStorage()
       if (!storage) return
       try { await storage.delete(name) } catch { /* nothing to clear */ }
     },

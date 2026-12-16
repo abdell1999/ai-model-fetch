@@ -98,12 +98,13 @@ async function collectBlob(body: DownloadBody): Promise<Blob> {
  * written by `markComplete`. A model id with `/` becomes nested folders. Without OPFS, files are still returned as a Blob, just not kept.
  */
 export function opfsStore(root: string, opts: OpfsStoreOptions = {}): ModelStore<Blob> {
-  const getDirectory = opts.getDirectory !== undefined ? opts.getDirectory : defaultGetDirectory()
   const marker = opts.marker === undefined ? 'download-complete' : opts.marker
   const rootPath = root.split('/').filter(Boolean)
 
   /** The OPFS root, or null when there is none or it cannot be opened right now (private mode). */
   async function base(): Promise<FileSystemDirectoryHandle | null> {
+    // Undefined means the default: look the global up now, not when the store was created.
+    const getDirectory = opts.getDirectory !== undefined ? opts.getDirectory : defaultGetDirectory()
     if (!getDirectory) return null
     try { return await getDirectory() } catch { return null }
   }

@@ -183,7 +183,7 @@ A `model.id` with `/`, like `onnx-community/whisper-base`, becomes nested folder
 
 ### No storage
 
-If `caches` or OPFS is not available (sandboxed iframes, some private modes), both stores degrade to no storage. Downloads still work and files are returned, but nothing is saved: `isInstalled` is `false`. For `fetchModelFile` this is the way to get bytes anyway. You can force it with `cacheStore(name, { caches: null })` or `opfsStore(root, { getDirectory: null })`.
+If `caches` or OPFS is not available (sandboxed iframes, some private modes), both stores degrade to no storage. Downloads still work and files are returned, but nothing is saved: `isInstalled` is `false`. For `fetchModelFile` this is the way to get bytes anyway. You can force it with `cacheStore(name, { caches: null })` or `opfsStore(root, { getDirectory: null })`. The default storage is looked up on each call, so stores can be created at module level.
 
 ### Your own store
 

@@ -422,3 +422,36 @@ describe('opfsStore model ids with slashes', () => {
     expect(fs.tree()).toEqual({})
   })
 })
+
+describe('opfsStore default storage', () => {
+  it('is looked up on each call, so a store created before navigator.storage exists still works', async () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+    try {
+      vi.stubGlobal('navigator', {})
+      const store = opfsStore('models')
+      const fs = fakeOpfs()
+      vi.stubGlobal('navigator', { storage: { getDirectory: fs.getDirectory } })
+      await store.write('m', a, body([bytesOf(6)], 6))
+      await store.markComplete({ id: 'm', files: [a] })
+      expect(fs.tree()).toEqual({ 'models/m/a.bin': 6, 'models/m/download-complete': 2 })
+      expect(await bytesFrom((await store.read('m', a))!)).toEqual([...bytesOf(6)])
+    } finally {
+      vi.unstubAllGlobals()
+      if (original) Object.defineProperty(globalThis, 'navigator', original)
+    }
+  })
+
+  it('treats a throwing navigator.storage getter as no storage', async () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+    try {
+      vi.stubGlobal('navigator', { get storage(): never { throw new Error('denied') } })
+      const store = opfsStore('models')
+      const out = await store.write('m', a, body([bytesOf(6)], 6))
+      expect(out.size).toBe(6)
+      expect(await store.read('m', a)).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+      if (original) Object.defineProperty(globalThis, 'navigator', original)
+    }
+  })
+})

@@ -244,3 +244,36 @@ describe('collect preallocation', () => {
     }
   })
 })
+
+describe('cacheStore default storage', () => {
+  it('is looked up on each call, so a store created before caches exists still works', async () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'caches')
+    try {
+      Reflect.deleteProperty(globalThis, 'caches')
+      const store = cacheStore(NAME)
+      expect(await store.has('m', file)).toBe(false)
+      Object.defineProperty(globalThis, 'caches', { value: fakeCaches(), configurable: true, writable: true })
+      await store.write('m', file, body([bytesOf(6, 9)], 6))
+      expect(await store.has('m', file)).toBe(true)
+      expect([...(await store.read('m', file))!]).toEqual([...bytesOf(6, 9)])
+    } finally {
+      Reflect.deleteProperty(globalThis, 'caches')
+      if (original) Object.defineProperty(globalThis, 'caches', original)
+    }
+  })
+
+  it('treats a throwing caches getter as no storage', async () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'caches')
+    try {
+      Reflect.deleteProperty(globalThis, 'caches')
+      Object.defineProperty(globalThis, 'caches', { get() { throw new Error('denied') }, configurable: true })
+      const store = cacheStore(NAME)
+      const out = await store.write('m', file, body([bytesOf(6)], 6))
+      expect(out.byteLength).toBe(6)
+      expect(await store.read('m', file)).toBeNull()
+    } finally {
+      Reflect.deleteProperty(globalThis, 'caches')
+      if (original) Object.defineProperty(globalThis, 'caches', original)
+    }
+  })
+})
