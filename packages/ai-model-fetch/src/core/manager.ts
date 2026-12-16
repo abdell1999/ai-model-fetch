@@ -162,15 +162,9 @@ export function createModelManager<R>(opts: ModelManagerOptions<R>): ModelManage
     }
     await Promise.all([draining.get(model.id), clearing])
     check()
-    // In an installed model, a file without `bytes` cannot be checked, so it is trusted rather
-    // than downloaded again: reinstalling offline must not unmark a working model. Files with
-    // `bytes` are still checked, and a damaged one is downloaded again.
-    const complete = await store.isComplete(model)
-    check()
     const plan: { file: ModelFile; cached: boolean }[] = []
     for (const file of model.files) {
-      const cached = (complete && file.bytes === undefined) || (await store.has(model.id, file))
-      plan.push({ file, cached })
+      plan.push({ file, cached: await store.has(model.id, file) })
       check()
     }
     const tracker = createProgressTracker(plan, emit)
@@ -235,8 +229,8 @@ export function createModelManager<R>(opts: ModelManagerOptions<R>): ModelManage
     const { signal, onProgress } = callOpts
     if (signal?.aborted) return Promise.reject(abortError())
     try {
-      if (store.check) store.check(model)
-      else if (store.kind === 'opfs') checkOpfsNames(model)
+      if (store.kind === 'opfs') checkOpfsNames(model)
+      store.check?.(model)
     } catch (error) {
       return Promise.reject(error)
     }
@@ -340,11 +334,11 @@ export async function fetchModelFileWith(
     throw new TypeError('fetchModelFile: an OPFS store needs a modelId to know which folder the file goes in')
   }
   // Same checks the store makes on write, but before any network access.
-  if (store?.check) store.check({ id: opts.modelId ?? '', files: [file] })
-  else if (store?.kind === 'opfs') {
+  if (store?.kind === 'opfs') {
     opfsModelPath(opts.modelId!)
     opfsFileName(file)
   }
+  store?.check?.({ id: opts.modelId ?? '', files: [file] })
   if (signal?.aborted) throw abortError('Download cancelled')
   const modelId = opts.modelId ?? ''
 

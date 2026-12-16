@@ -2,11 +2,10 @@
 
 ## 0.1.2 - 2026-12-16
 
-- `install` on an installed model no longer downloads its files that have no `bytes`: the marker vouches for them. Installing again while offline used to remove the OPFS marker and leave a working model not installed. Files with `bytes` are still checked, and a damaged one is downloaded again.
 - `opfsStore`: a file stored under the marker's name, or under a name with `/`, is refused with a `TypeError` before any download. The first was silently overwritten by the marker.
-- `cacheStore`: when the reserved buffer turns out too small, it grows up to the known total instead of doubling past it, and if the browser refuses the bigger buffer, the chunks are joined at the end instead of throwing a `RangeError`.
+- `cacheStore`: when the reserved buffer turns out too small, it grows up to the known total instead of doubling past it, and if the browser refuses the bigger buffer, it stops growing and joins the chunks at the end. Joining still needs one buffer of the final size.
 - `fetchModelFile` returns the type of its store: `Uint8Array` without a store or with `cacheStore`, `Blob` with `opfsStore`.
-- `ModelStore` gets an optional `check(model)`, called before any download.
+- `ModelStore` gets an optional `check(model)`, called before any download, after the built-in checks.
 
 ## 0.1.1 - 2026-12-16
 

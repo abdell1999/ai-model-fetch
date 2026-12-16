@@ -565,37 +565,22 @@ describe('createModelManager with OPFS model ids', () => {
   })
 })
 
-describe('0.1.2 fixes', () => {
+describe("0.1.2: reinstalling, reserved OPFS names and typing", () => {
   const loose: ModelFile = { url: `${BASE}/loose.bin` }
   const unsized: ModelSpec = { id: 'unsized', files: [a, loose] }
   const unsizedRoutes = (): Record<string, FakeRoute> => ({ ...routes(), [loose.url]: { body: bytesOf(7, 4) } })
 
-  it('reinstalling an installed model offline keeps it installed when a file has no bytes', async () => {
+  it('reinstalling an installed model offline fails but leaves it installed', async () => {
     const fs = fakeOpfs()
-    const f = fakeFetch(unsizedRoutes())
     const store = opfsStore('models', { getDirectory: fs.getDirectory })
-    await createModelManager({ store, fetch: f }).install(unsized)
+    await createModelManager({ store, fetch: fakeFetch(unsizedRoutes()) }).install(unsized)
 
     const offline = (() => Promise.reject(new TypeError('Failed to fetch'))) as unknown as typeof fetch
     const manager = createModelManager({ store, fetch: offline })
-    await manager.install(unsized)
+    await expect(manager.install(unsized)).rejects.toThrow('Failed to fetch')
 
     expect(await manager.isInstalled(unsized)).toBe(true)
     expect([...(await toBytes(await manager.read(unsized, loose)))!]).toEqual([...bytesOf(7, 4)])
-  })
-
-  it('reinstalling an installed model still repairs a damaged file that declares bytes', async () => {
-    const fs = fakeOpfs()
-    const f = fakeFetch(unsizedRoutes())
-    const manager = createModelManager({ store: opfsStore('models', { getDirectory: fs.getDirectory }), fetch: f })
-    await manager.install(unsized)
-    fs.seed('models/unsized/a.bin', bytesOf(3, 9))
-    const before = f.calls.length
-
-    await manager.install(unsized)
-
-    expect(f.calls.slice(before).map((c) => c.url)).toEqual([a.url])
-    expect([...(await toBytes(await manager.read(unsized, a)))!]).toEqual([...bytesOf(10, 1)])
   })
 
   it('an OPFS file named like the completion marker is refused before any request', async () => {

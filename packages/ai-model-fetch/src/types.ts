@@ -19,7 +19,9 @@ export interface ModelStore<R> {
   readonly kind: 'cache' | 'opfs'
   /**
    * Optional. Throws (usually a `TypeError`) when `model` cannot be stored as described, for
-   * example two files that would share a name. Called before any network access.
+   * example two files that would share a name. Called before any network access, after the
+   * built-in checks for `'opfs'` stores. `fetchModelFile` passes a model with the single file,
+   * and an empty `id` when it got no `modelId`.
    */
   check?(model: ModelSpec): void
   /** Stored and valid according to the cheap check (size, no hashing). */
