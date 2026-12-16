@@ -1,0 +1,56 @@
+{
+  "name": "model-fetch",
+  "version": "0.1.0",
+  "description": "Download, verify and keep large AI model files in the browser: progress, stall timeout, cancel, size and sha256 checks, Cache Storage or OPFS.",
+  "license": "MIT",
+  "author": "Abdellah (abdell1999)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/abdell1999/model-fetch.git",
+    "directory": "packages/model-fetch"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    "./vue": {
+      "types": "./dist/vue/index.d.ts",
+      "import": "./dist/vue/index.js"
+    },
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsup",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "lint": "publint && attw --pack . --profile esm-only"
+  },
+  "peerDependencies": {
+    "vue": "^3.4"
+  },
+  "peerDependenciesMeta": {
+    "vue": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
+    "@types/node": "^22",
+    "@vue/test-utils": "^2.6.0",
+    "happy-dom": "^21.0.4",
+    "publint": "^0.3.25",
+    "tsup": "^9.0.0",
+    "typescript": "~5.8.3",
+    "vitest": "^4.1.12",
+    "vue": "^3.5"
+  }
+}
