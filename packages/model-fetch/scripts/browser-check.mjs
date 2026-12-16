@@ -1,15 +1,16 @@
 // Real-browser check: builds the package, serves it on 127.0.0.1 and drives the Chromium
 // installed by Playwright through Cache Storage and OPFS. Not part of `test`.
 // Usage: pnpm browser-check   (exit code 0 only if every check passed)
-import { execSync } from 'node:child_process'
+// Chromium: CHROMIUM_PATH if set, otherwise the one Playwright installed (`npx playwright-core install chromium`).
+import { execFileSync, execSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { dirname, extname, join, normalize, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright-core'
 
-const CHROMIUM = 'C:/Users/abdel/AppData/Local/ms-playwright/chromium-1255/chrome-win64/chrome.exe'
 const pkgDir = join(dirname(fileURLToPath(import.meta.url)), '..')
 const distDir = join(pkgDir, 'dist')
 
@@ -152,6 +153,42 @@ async function load(page, base) {
 }
 
 /** Clears both stores (cache `mf-check`, OPFS root `mf-check`). */
+/** CHROMIUM_PATH if it exists, otherwise Playwright's own Chromium if installed, otherwise null. */
+function findChromium() {
+  const fromEnv = process.env.CHROMIUM_PATH
+  if (fromEnv && existsSync(fromEnv)) return fromEnv
+  let bundled = null
+  try { bundled = chromium.executablePath() } catch {}
+  return bundled && existsSync(bundled) ? bundled : null
+}
+
+/** Builds with the pnpm running this script when there is one, otherwise through npx. */
+function build() {
+  const pm = process.env.npm_execpath
+  if (pm && /pnpm/i.test(pm)) {
+    if (/\.[cm]?js$/i.test(pm)) execFileSync(process.execPath, [pm, 'build'], { cwd: pkgDir, stdio: 'inherit' })
+    else execFileSync(pm, ['build'], { cwd: pkgDir, stdio: 'inherit', shell: true })
+  } else {
+    execSync('npx -y pnpm@10 build', { cwd: pkgDir, stdio: 'inherit', shell: true })
+  }
+}
+
+/** Number of entries in Cache Storage `mf-check` and in OPFS `mf-check` (null: the folder is gone). */
+function storeContents(page) {
+  return page.evaluate(async () => {
+    const cache = (await caches.has('mf-check')) ? (await (await caches.open('mf-check')).keys()).length : 0
+    let opfs = null
+    try {
+      const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('mf-check')
+      opfs = 0
+      for await (const _ of dir.keys()) opfs++
+    } catch (e) {
+      if (e?.name !== 'NotFoundError') throw e
+    }
+    return { cache, opfs }
+  })
+}
+
 function clearStores(page) {
   return page.evaluate(async () => {
     const m = await import('/dist/index.js')
@@ -161,16 +198,21 @@ function clearStores(page) {
 }
 
 async function main() {
+  const executablePath = findChromium()
+  if (!executablePath) {
+    console.log('FAIL no Chromium found: set CHROMIUM_PATH to a Chromium/Chrome executable, or run `npx playwright-core install chromium`')
+    return 1
+  }
   console.log('Building...')
-  execSync('npx -y pnpm@10 build', { cwd: pkgDir, stdio: 'inherit', shell: true })
+  build()
 
   let server
   let browser
   try {
     server = await startServer()
     const base = `http://127.0.0.1:${server.address().port}`
-    console.log(`Serving on ${base}`)
-    browser = await chromium.launch({ executablePath: CHROMIUM, headless: true })
+    console.log(`Serving on ${base}, Chromium ${executablePath}`)
+    browser = await chromium.launch({ executablePath, headless: true })
     const page = await browser.newPage()
     await load(page, base)
     await clearStores(page)
@@ -240,7 +282,7 @@ async function main() {
       }, `${base}/hang.bin`)
       if (r.ok) return 'install resolved'
       if (!r.isStalled) return `got ${r.name}: ${r.message}`
-      if (r.ms >= 5000) return `took ${Math.round(r.ms)} ms`
+      if (r.ms < 1500 || r.ms >= 5000) return `took ${Math.round(r.ms)} ms`
       if (r.installed) return 'model reported as installed'
       note(`stalled after ${Math.round(r.ms)} ms`)
     })
@@ -326,7 +368,14 @@ async function main() {
       note(`aborted at ${r.abortedAt} bytes, rejected after ${Math.round(r.ms)} ms`)
     })
 
-    await clearStores(page)
+    await check('clear() empties both stores', async (note) => {
+      const before = await storeContents(page)
+      await clearStores(page)
+      const after = await storeContents(page)
+      if (after.cache !== 0) return `Cache Storage still has ${after.cache} entries`
+      if (after.opfs !== null && after.opfs !== 0) return `OPFS mf-check still has ${after.opfs} entries`
+      note(`before: cache ${before.cache}, opfs ${before.opfs}; after: cache ${after.cache}, opfs ${after.opfs ?? 'gone'}`)
+    })
   } finally {
     if (browser) await browser.close().catch((e) => console.error('closing browser:', e))
     if (server) await stopServer(server)
