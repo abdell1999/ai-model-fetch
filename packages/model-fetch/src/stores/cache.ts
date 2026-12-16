@@ -1,0 +1,124 @@
+import type { DownloadBody, ModelFile, ModelSpec, ModelStore } from '../types'
+
+export interface CacheStoreOptions {
+  /** Cache Storage to use. Defaults to `globalThis.caches`; `null` means no storage. */
+  caches?: CacheStorage | null
+}
+
+const keyOf = (file: ModelFile) => file.key ?? file.url
+
+function parseLength(value: string | null): number | null {
+  const n = value === null ? NaN : Number(value)
+  return Number.isFinite(n) && n >= 0 ? n : null
+}
+
+/** Reads the body, preallocating when the size is known and growing when it was wrong. */
+async function collect(body: DownloadBody): Promise<Uint8Array> {
+  const total = body.total
+  if (total !== null && Number.isFinite(total) && total >= 0) {
+    let out = new Uint8Array(total)
+    let loaded = 0
+    for await (const chunk of body.chunks) {
+      if (loaded + chunk.byteLength > out.byteLength) {
+        const grown = new Uint8Array(Math.max(out.byteLength * 2, loaded + chunk.byteLength))
+        grown.set(out.subarray(0, loaded))
+        out = grown
+      }
+      out.set(chunk, loaded)
+      loaded += chunk.byteLength
+    }
+    return loaded === out.byteLength ? out : out.slice(0, loaded)
+  }
+  const parts: Uint8Array[] = []
+  let loaded = 0
+  for await (const chunk of body.chunks) { parts.push(chunk); loaded += chunk.byteLength }
+  const out = new Uint8Array(loaded)
+  let offset = 0
+  for (const part of parts) { out.set(part, offset); offset += part.byteLength }
+  return out
+}
+
+/**
+ * Keeps model files in Cache Storage (works in workers). Without storage (insecure context,
+ * `caches: null`) or when the quota is full, files are still returned, just not kept.
+ */
+export function cacheStore(name: string, opts: CacheStoreOptions = {}): ModelStore<Uint8Array> {
+  const storage: CacheStorage | null = opts.caches !== undefined
+    ? opts.caches
+    : (typeof globalThis.caches === 'undefined' ? null : globalThis.caches)
+  let warned = false
+
+  async function open(): Promise<Cache | null> {
+    if (!storage) return null
+    try { return await storage.open(name) } catch { return null }
+  }
+
+  async function has(_modelId: string, file: ModelFile): Promise<boolean> {
+    const cache = await open()
+    if (!cache) return false
+    try {
+      const hit = await cache.match(keyOf(file))
+      if (!hit) return false
+      if (file.bytes === undefined) return true
+      const length = parseLength(hit.headers.get('content-length'))
+      if (length === null) return true // older entry without Content-Length: read() checks the body
+      if (length === file.bytes) return true
+      await cache.delete(keyOf(file))
+      return false
+    } catch {
+      return false
+    }
+  }
+
+  return {
+    kind: 'cache',
+    has,
+    async isComplete(model: ModelSpec) {
+      for (const file of model.files) if (!(await has(model.id, file))) return false
+      return true
+    },
+    async write(_modelId, file, body) {
+      const bytes = await collect(body) // throws here when the body fails validation: nothing stored
+      const cache = await open()
+      if (cache) {
+        try {
+          await cache.put(keyOf(file), new Response(bytes as Uint8Array<ArrayBuffer>, {
+            headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(bytes.byteLength) },
+          }))
+        } catch (error) {
+          if (!warned) {
+            warned = true
+            console.warn(`Could not keep ${keyOf(file)} in the model cache:`, error)
+          }
+        }
+      }
+      return bytes
+    },
+    async markComplete() {},
+    async read(_modelId, file) {
+      const cache = await open()
+      if (!cache) return null
+      try {
+        const hit = await cache.match(keyOf(file))
+        if (!hit) return null
+        const bytes = new Uint8Array(await hit.arrayBuffer())
+        if (file.bytes !== undefined && bytes.byteLength !== file.bytes) {
+          await cache.delete(keyOf(file))
+          return null
+        }
+        return bytes
+      } catch {
+        return null
+      }
+    },
+    async remove(model) {
+      const cache = await open()
+      if (!cache) return
+      await Promise.all(model.files.map(file => cache.delete(keyOf(file)).catch(() => false)))
+    },
+    async clear() {
+      if (!storage) return
+      try { await storage.delete(name) } catch { /* nothing to clear */ }
+    },
+  }
+}
