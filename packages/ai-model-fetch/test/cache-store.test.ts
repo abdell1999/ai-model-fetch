@@ -236,6 +236,14 @@ describe('collect preallocation', () => {
     expect(asked[0]).toBe(300 * MiB)
   })
 
+  it('collect returns the very buffer it allocated when the size was right', async () => {
+    const { collect } = await import('../src/stores/cache')
+    const allocated = new Uint8Array(3)
+    const out = await collect(body([new Uint8Array([1, 2]), new Uint8Array([3])], 3), () => allocated)
+    expect(out).toBe(allocated)
+    expect([...out]).toEqual([1, 2, 3])
+  })
+
   it('collect falls back to the cap when the exact total is refused', async () => {
     const { collect } = await import('../src/stores/cache')
     const MiB = 1024 * 1024

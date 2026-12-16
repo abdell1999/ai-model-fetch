@@ -12,7 +12,7 @@ function parseLength(value: string | null): number | null {
   return Number.isFinite(n) && n >= 0 ? n : null
 }
 
-/** Fallback size when the exact `total` cannot be reserved: a bogus `total` must not cost more than this. */
+/** Size tried when the exact `total` is refused by the allocator (only for totals above it). The exact size is always tried first. */
 const MAX_PREALLOC = 256 * 1024 * 1024
 
 /** `new Uint8Array(size)`, or null when the allocator refuses it. */
