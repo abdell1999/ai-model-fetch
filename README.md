@@ -161,7 +161,7 @@ const { installed, installing, progress, error, install, cancel, remove, refresh
 
 ### `cacheStore(name, { caches? })`
 
-Uses Cache Storage (works in workers). Each file is read into memory (a preallocated buffer when the size is known), then put in the cache. Files are returned as `Uint8Array`.
+Uses Cache Storage (works in workers). Each file is read into memory, then put in the cache. When the size is known the buffer is allocated at exactly that size, so a large file is held once. If the browser refuses that size, the buffer starts at 256 MiB and grows by doubling. Files are returned as `Uint8Array`.
 
 - The file is stored with a `Content-Length` header. If `bytes` is set, `has` compares the two. If they differ, the entry is deleted and the file counts as missing. Without `bytes`, there is no comparison and any entry counts as present.
 - Entries without `Content-Length` (written by older code) count as present. Their size is checked when they are read, if `bytes` is set.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1 - 2026-12-16
+
+- `cacheStore`: a file whose size is known is now read into a buffer of exactly that size, so a multi-GB file is held in memory once, not twice. If the allocator refuses that size, the buffer is capped at 256 MiB and grows by doubling; if even that fails, the chunks are joined at the end. The result is always exactly the bytes read.
+- The comments in the published `.d.ts` files are now in English.
+
 ## 0.1.0 - 2026-12-16
 
 First release.

@@ -226,7 +226,39 @@ describe('collect preallocation', () => {
     }
   })
 
-  it('above the cap starts at the cap and grows by doubling', async () => {
+  it('collect preallocates the exact total when the allocator allows it', async () => {
+    const { collect } = await import('../src/stores/cache')
+    const MiB = 1024 * 1024
+    const asked: number[] = []
+    const alloc = (size: number) => { asked.push(size); return new Uint8Array(0) as Uint8Array | null }
+    // The fake buffer is empty, so it grows to fit; only the first request matters here.
+    await collect(body([new Uint8Array([1])], 300 * MiB), alloc)
+    expect(asked[0]).toBe(300 * MiB)
+  })
+
+  it('collect falls back to the cap when the exact total is refused', async () => {
+    const { collect } = await import('../src/stores/cache')
+    const MiB = 1024 * 1024
+    const asked: number[] = []
+    const alloc = (size: number) => {
+      asked.push(size)
+      return size === 300 * MiB ? null : new Uint8Array(4)
+    }
+    const out = await collect(body([new Uint8Array([1, 2]), new Uint8Array([3])], 300 * MiB), alloc)
+    expect(asked).toEqual([300 * MiB, 256 * MiB])
+    expect([...out]).toEqual([1, 2, 3])
+  })
+
+  it('collect joins chunks when neither the exact total nor the cap can be reserved', async () => {
+    const { collect } = await import('../src/stores/cache')
+    const asked: number[] = []
+    const alloc = (size: number) => { asked.push(size); return null }
+    const out = await collect(body([new Uint8Array([1, 2]), new Uint8Array([3])], 1000), alloc)
+    expect(asked).toEqual([1000])
+    expect([...out]).toEqual([1, 2, 3])
+  })
+
+  it('a first buffer smaller than the data grows by doubling', async () => {
     const { collect } = await import('../src/stores/cache')
     const sizes: number[] = []
     const Real = globalThis.Uint8Array
@@ -235,8 +267,7 @@ describe('collect preallocation', () => {
       return Reflect.construct(Real, args)
     } as never)
     try {
-      const parts = [new Real(4), new Real(4), new Real(4)]
-      const out = await collect(body(parts, 1000), 4)
+      const out = await collect(body([new Real(4), new Real(4), new Real(4)], 4))
       expect(out.byteLength).toBe(12)
       expect(sizes.slice(0, 3)).toEqual([4, 8, 16])
     } finally {

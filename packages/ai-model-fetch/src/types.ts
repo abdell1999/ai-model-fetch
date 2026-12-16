@@ -3,9 +3,9 @@ export interface ModelSpec { id: string; files: readonly ModelFile[] }
 export interface ModelProgress { loaded: number; total: number; received: number; toReceive: number; file: ModelFile }
 
 export interface DownloadBody {
-  /** Tamaño esperado: file.bytes, si no Content-Length, si no null. */
+  /** Expected size: `file.bytes`, else `Content-Length`, else `null`. */
   total: number | null
-  /** Trozos validados. Lanza al final (antes de `done`) si el tamaño o el sha256 no cuadran. */
+  /** Validated chunks. Throws at the end (before `done`) if the size or sha256 does not match. */
   chunks: AsyncIterable<Uint8Array>
 }
 
@@ -17,10 +17,10 @@ export interface ModelStore<R> {
    * A custom store picks the value that matches how it behaves.
    */
   readonly kind: 'cache' | 'opfs'
-  /** Guardado y válido según la comprobación barata (ver Tareas 4 y 5). */
+  /** Stored and valid according to the cheap check (size, no hashing). */
   has(modelId: string, file: ModelFile): Promise<boolean>
   isComplete(model: ModelSpec): Promise<boolean>
-  /** Consume `body`; devuelve el contenido (guardado o no, si no hay almacenamiento). Si `body` lanza, no deja nada guardado de ese fichero. */
+  /** Consumes `body` and returns the content (kept, or not kept when there is no storage). If `body` throws, nothing is stored for that file. */
   write(modelId: string, file: ModelFile, body: DownloadBody): Promise<R>
   markComplete(model: ModelSpec): Promise<void>
   read(modelId: string, file: ModelFile): Promise<R | null>

@@ -12,7 +12,7 @@ function parseLength(value: string | null): number | null {
   return Number.isFinite(n) && n >= 0 ? n : null
 }
 
-/** Largest buffer `collect` allocates up front: a bogus `total` must not cost more than this. */
+/** Fallback size when the exact `total` cannot be reserved: a bogus `total` must not cost more than this. */
 const MAX_PREALLOC = 256 * 1024 * 1024
 
 /** `new Uint8Array(size)`, or null when the allocator refuses it. */
@@ -26,13 +26,18 @@ function tryAlloc(size: number): Uint8Array | null {
 }
 
 /**
- * Reads the body, preallocating when the size is known and growing when it was wrong.
- * The first buffer is at most `maxPrealloc` bytes; past that it grows by doubling. The result
- * is always exactly the size of what was read. Internal.
+ * Reads the body into one buffer. When the size is known it tries to reserve exactly `total`
+ * bytes (so a multi-GB file is held once, never twice), then `min(total, MAX_PREALLOC)`, then
+ * falls back to joining chunks. A buffer that turns out too small grows by doubling. The result
+ * is always exactly the size of what was read. `alloc` is injectable for tests. Internal.
  */
-export async function collect(body: DownloadBody, maxPrealloc = MAX_PREALLOC): Promise<Uint8Array> {
+export async function collect(body: DownloadBody, alloc: (size: number) => Uint8Array | null = tryAlloc): Promise<Uint8Array> {
   const total = body.total
-  const first = total !== null && Number.isFinite(total) && total >= 0 ? tryAlloc(Math.min(total, maxPrealloc)) : null
+  let first: Uint8Array | null = null
+  if (total !== null && Number.isFinite(total) && total >= 0) {
+    first = alloc(total)
+    if (!first && total > MAX_PREALLOC) first = alloc(MAX_PREALLOC)
+  }
   if (first) {
     let out = first
     let loaded = 0
