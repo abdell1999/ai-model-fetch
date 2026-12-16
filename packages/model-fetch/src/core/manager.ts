@@ -138,14 +138,28 @@ interface Flight {
 export function createModelManager<R>(opts: ModelManagerOptions<R>): ModelManager<R> {
   const { store } = opts
   const inFlight = new Map<string, Flight>()
-  /** Runs whose callers all aborted, still winding down; a new install waits for them first. */
+  /**
+   * Work on a model that a new install must wait for: runs whose callers all aborted or that
+   * `remove` cancelled, still winding down, and `remove` itself. Settles either way.
+   */
   const draining = new Map<string, Promise<void>>()
+  /** A running `clear()`, settled either way; every new install waits for it. */
+  let clearing: Promise<void> | undefined
+
+  /** Makes new installs of `id` wait for `op`. */
+  function hold(id: string, op: Promise<unknown>): void {
+    const settled = op.then(() => {}, () => {})
+    draining.set(id, settled)
+    void settled.then(() => {
+      if (draining.get(id) === settled) draining.delete(id)
+    })
+  }
 
   async function run(model: ModelSpec, signal: AbortSignal, emit: (p: ModelProgress) => void): Promise<void> {
     const check = () => {
       if (signal.aborted) throw abortError()
     }
-    await draining.get(model.id)
+    await Promise.all([draining.get(model.id), clearing])
     check()
     const plan: { file: ModelFile; cached: boolean }[] = []
     for (const file of model.files) {
@@ -203,11 +217,11 @@ export function createModelManager<R>(opts: ModelManagerOptions<R>): ModelManage
     return flight
   }
 
-  function abandon(model: ModelSpec, flight: Flight): void {
+  function abandon(id: string, flight: Flight): void {
     flight.controller.abort()
-    if (inFlight.get(model.id) !== flight) return
-    inFlight.delete(model.id)
-    draining.set(model.id, flight.settled)
+    if (inFlight.get(id) !== flight) return
+    inFlight.delete(id)
+    draining.set(id, flight.settled)
   }
 
   function install(model: ModelSpec, callOpts: InstallOptions = {}): Promise<void> {
@@ -237,13 +251,15 @@ export function createModelManager<R>(opts: ModelManagerOptions<R>): ModelManage
         if (settled) return
         finish()
         flight.waiting--
-        if (flight.waiting === 0) abandon(model, flight)
+        if (flight.waiting === 0) abandon(model.id, flight)
         reject(abortError())
       }
       signal?.addEventListener('abort', onAbort, { once: true })
+      // Once `remove` or `clear` cancelled the run, every caller still attached gets an AbortError.
+      const cancelled = () => flight.controller.signal.aborted
       flight.promise.then(
-        () => { if (!settled) { finish(); resolve() } },
-        (error) => { if (!settled) { finish(); reject(error) } },
+        () => { if (!settled) { finish(); if (cancelled()) reject(abortError()); else resolve() } },
+        (error) => { if (!settled) { finish(); reject(cancelled() ? abortError() : error) } },
       )
     })
   }
@@ -252,8 +268,33 @@ export function createModelManager<R>(opts: ModelManagerOptions<R>): ModelManage
     isInstalled: (model) => store.isComplete(model),
     install,
     read: (model, file) => store.read(model.id, file),
-    remove: (model) => store.remove(model),
-    clear: () => store.clear(),
+    remove(model) {
+      // Cancels the model's install, waits for it (and for any earlier removal) to settle, then
+      // removes. New installs of the model wait for the removal.
+      const flight = inFlight.get(model.id)
+      if (flight) abandon(model.id, flight)
+      const before = draining.get(model.id)
+      const op = (async () => {
+        await before
+        await store.remove(model)
+      })()
+      hold(model.id, op)
+      return op
+    },
+    clear() {
+      for (const [id, flight] of [...inFlight]) abandon(id, flight)
+      const before = [...draining.values(), clearing]
+      const op = (async () => {
+        await Promise.all(before)
+        await store.clear()
+      })()
+      const settled = op.then(() => {}, () => {})
+      clearing = settled
+      void settled.then(() => {
+        if (clearing === settled) clearing = undefined
+      })
+      return op
+    },
     async info(model) {
       const missing: ModelFile[] = []
       for (const file of model.files) if (!(await store.has(model.id, file))) missing.push(file)

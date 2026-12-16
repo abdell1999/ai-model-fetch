@@ -462,3 +462,76 @@ describe('createModelManager re-installing over a marked OPFS model', () => {
     expect([...(await toBytes(await manager.read(model, c)))!]).toEqual([...bytesOf(30, 3)])
   })
 })
+
+describe('createModelManager remove and clear during an install', () => {
+  it('remove cancels the running install, waits for it, and nothing comes back', async () => {
+    const { f, manager, release, waiting } = gatedSetup()
+    const p = manager.install(model)
+    const signal = await waiting()
+    const removed = manager.remove(model)
+    expect(signal.aborted).toBe(true)
+    release()
+    await expect(p).rejects.toMatchObject({ name: 'AbortError' })
+    await removed
+    expect(await manager.isInstalled(model)).toBe(false)
+    expect(await manager.read(model, a)).toBeNull()
+    expect(callsTo(f, c)).toBe(0)
+  })
+
+  it('remove also waits for an install that is still winding down after its callers left', async () => {
+    const inner = cacheStore('models', { caches: fakeCaches() })
+    let open!: () => void
+    const gate = new Promise<void>((resolve) => { open = resolve })
+    const hasCalled = vi.fn()
+    // A store whose lookups ignore cancellation, so the run keeps going for a while after abort.
+    const store: ModelStore<Uint8Array> = {
+      ...inner,
+      has: async (id, file) => { hasCalled(); await gate; return inner.has(id, file) },
+    }
+    const storeRemove = vi.spyOn(store, 'remove')
+    const f = fakeFetch(routes())
+    const manager = createModelManager({ store, fetch: f })
+    const ctrl = new AbortController()
+    const p = manager.install(model, { signal: ctrl.signal })
+    await vi.waitFor(() => expect(hasCalled).toHaveBeenCalled())
+    ctrl.abort()
+    await expect(p).rejects.toMatchObject({ name: 'AbortError' })
+
+    const removed = manager.remove(model)
+    await new Promise((r) => setTimeout(r, 10))
+    expect(storeRemove).not.toHaveBeenCalled()
+    open()
+    await removed
+    expect(storeRemove).toHaveBeenCalledTimes(1)
+    expect(f.calls).toHaveLength(0)
+    expect(await manager.isInstalled(model)).toBe(false)
+  })
+
+  it('clear cancels every running install before clearing the store', async () => {
+    const { manager, release, waiting } = gatedSetup()
+    const p1 = manager.install(model)
+    const p2 = manager.install(model)
+    const signal = await waiting()
+    const cleared = manager.clear()
+    expect(signal.aborted).toBe(true)
+    release()
+    await expect(p1).rejects.toMatchObject({ name: 'AbortError' })
+    await expect(p2).rejects.toMatchObject({ name: 'AbortError' })
+    await cleared
+    expect(await manager.isInstalled(model)).toBe(false)
+  })
+
+  it('with OPFS, remove during an install leaves no folder behind', async () => {
+    const fs = fakeOpfs()
+    const r = routes()
+    r[b.url] = { ...r[b.url], hangAfter: 4 }
+    const f = fakeFetch(r)
+    const manager = createModelManager({ store: opfsStore('models', { getDirectory: fs.getDirectory }), fetch: f })
+    const p = manager.install(model)
+    await vi.waitFor(() => expect(f.calls.find((x) => x.url === b.url)?.bytesSent).toBeGreaterThan(0))
+    await manager.remove(model)
+    await expect(p).rejects.toMatchObject({ name: 'AbortError' })
+    expect(fs.tree()).toEqual({})
+    expect(fs.dirs()).toEqual(['models'])
+  })
+})
