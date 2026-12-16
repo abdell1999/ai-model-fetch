@@ -312,3 +312,14 @@ describe('opfsStore without OPFS', () => {
     }
   })
 })
+
+describe('opfsStore read checks the size', () => {
+  it('returns null when bytes is set and the stored size differs, even with the marker', async () => {
+    const fs = fakeOpfs()
+    fs.seed('models/m/a.bin', bytesOf(3))
+    fs.seed('models/m/download-complete', new TextEncoder().encode('ok'))
+    const store = opfsStore('models', { getDirectory: fs.getDirectory })
+    expect(await store.read('m', a)).toBeNull()
+    expect(await store.read('m', { url: a.url })).not.toBeNull()
+  })
+})

@@ -14,13 +14,31 @@ const errorName = (error: unknown) =>
 const isNotFound = (error: unknown) => errorName(error) === 'NotFoundError'
 const isQuota = (error: unknown) => errorName(error) === 'QuotaExceededError'
 
-/** `file.key`, or the last segment of the URL path, decoded and without the query. */
-function fileName(file: ModelFile): string {
+/** `file.key`, or the last segment of the URL path, decoded and without the query. Internal. */
+export function opfsFileName(file: ModelFile): string {
   const name = file.key ?? decodeURIComponent(new URL(file.url).pathname.split('/').pop() ?? '')
   if (name === '' || name === '.' || name === '..') {
     throw new TypeError(`Cannot derive a file name from ${file.url}: give the file a key`)
   }
   return name
+}
+
+/**
+ * Throws a TypeError when two files of `model` would land on the same OPFS name, since the
+ * second would overwrite the first. Runs before any network access. Internal.
+ */
+export function checkOpfsNames(model: ModelSpec): void {
+  const seen = new Map<string, string>()
+  for (const file of model.files) {
+    const name = opfsFileName(file)
+    const other = seen.get(name)
+    if (other !== undefined) {
+      throw new TypeError(
+        `Model ${model.id}: ${other} and ${file.url} are both stored as "${name}" in OPFS. Set a different key on one of them.`,
+      )
+    }
+    seen.set(name, file.url)
+  }
 }
 
 /** `navigator.storage.getDirectory`, or null when absent or when reading it throws. */
@@ -119,7 +137,7 @@ export function opfsStore(root: string, opts: OpfsStoreOptions = {}): ModelStore
     if (file.bytes === undefined) return false
     try {
       const dir = await findModelDir(modelId)
-      return dir ? (await sizeOf(dir, fileName(file))) === file.bytes : false
+      return dir ? (await sizeOf(dir, opfsFileName(file))) === file.bytes : false
     } catch {
       return false
     }
@@ -135,7 +153,7 @@ export function opfsStore(root: string, opts: OpfsStoreOptions = {}): ModelStore
         if (marker !== false) return await exists(dir, marker)
         for (const file of model.files) {
           // Without bytes, an empty file is what a crashed write leaves behind: not present.
-          const size = await sizeOf(dir, fileName(file))
+          const size = await sizeOf(dir, opfsFileName(file))
           if (file.bytes === undefined ? size === 0 : size !== file.bytes) return false
         }
         return true
@@ -144,7 +162,7 @@ export function opfsStore(root: string, opts: OpfsStoreOptions = {}): ModelStore
       }
     },
     async write(modelId, file, body) {
-      const name = fileName(file) // fails before reading the body
+      const name = opfsFileName(file) // fails before reading the body
       const start = await base()
       if (!start) return collectBlob(body)
       const dir = (await walk(start, [...rootPath, modelId], true))!
@@ -163,7 +181,9 @@ export function opfsStore(root: string, opts: OpfsStoreOptions = {}): ModelStore
         const dir = await findModelDir(modelId)
         if (!dir) return null
         if (marker !== false && !(await exists(dir, marker))) return null
-        const found = await (await dir.getFileHandle(fileName(file))).getFile()
+        const found = await (await dir.getFileHandle(opfsFileName(file))).getFile()
+        // A declared size that does not match means the file is not the one asked for.
+        if (file.bytes !== undefined && found.size !== file.bytes) return null
         // With no marker to vouch for it, an empty file without declared bytes is a crashed write.
         if (marker === false && file.bytes === undefined && found.size === 0) return null
         return found

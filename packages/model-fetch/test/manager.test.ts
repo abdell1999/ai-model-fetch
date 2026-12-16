@@ -402,3 +402,40 @@ describe('public exports', () => {
     }
   })
 })
+
+describe('createModelManager with OPFS file names', () => {
+  const unet: ModelFile = { url: 'https://hf.invalid/sd/unet/model.onnx', bytes: 4 }
+  const vae: ModelFile = { url: 'https://hf.invalid/sd/vae_decoder/model.onnx', bytes: 6 }
+  const sd: ModelSpec = { id: 'sd', files: [unet, vae] }
+  const sdRoutes = () => ({
+    [unet.url]: { body: bytesOf(4, 1) },
+    [vae.url]: { body: bytesOf(6, 2) },
+  })
+
+  it('rejects two files with the same OPFS name with a TypeError, before any request', async () => {
+    const fs = fakeOpfs()
+    const f = fakeFetch(sdRoutes())
+    const manager = createModelManager({ store: opfsStore('models', { getDirectory: fs.getDirectory }), fetch: f })
+    const error = await manager.install(sd).catch((e) => e)
+    expect(error).toBeInstanceOf(TypeError)
+    expect(String(error.message)).toContain('model.onnx')
+    expect(String(error.message)).toContain('key')
+    expect(f.calls).toHaveLength(0)
+    expect(fs.tree()).toEqual({})
+  })
+
+  it('installs them once each file has its own key, and reads each back', async () => {
+    const fs = fakeOpfs()
+    const keyed: ModelSpec = { id: 'sd', files: [{ ...unet, key: 'unet.onnx' }, { ...vae, key: 'vae.onnx' }] }
+    const manager = createModelManager({ store: opfsStore('models', { getDirectory: fs.getDirectory }), fetch: fakeFetch(sdRoutes()) })
+    await manager.install(keyed)
+    expect([...(await toBytes(await manager.read(keyed, keyed.files[0])))!]).toEqual([...bytesOf(4, 1)])
+    expect([...(await toBytes(await manager.read(keyed, keyed.files[1])))!]).toEqual([...bytesOf(6, 2)])
+  })
+
+  it('the cache store keys by URL, so the same last segment is fine there', async () => {
+    const manager = createModelManager({ store: cacheStore('models', { caches: fakeCaches() }), fetch: fakeFetch(sdRoutes()) })
+    await manager.install(sd)
+    expect([...(await toBytes(await manager.read(sd, unet)))!]).toEqual([...bytesOf(4, 1)])
+  })
+})

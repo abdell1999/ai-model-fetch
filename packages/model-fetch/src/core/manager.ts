@@ -1,4 +1,5 @@
 import { collect } from '../stores/cache'
+import { checkOpfsNames } from '../stores/opfs'
 import type { DownloadBody, ModelFile, ModelProgress, ModelSpec, ModelStore } from '../types'
 import { downloadChunks } from './download'
 import { createProgressTracker, createThrottle } from './progress'
@@ -212,6 +213,9 @@ export function createModelManager<R>(opts: ModelManagerOptions<R>): ModelManage
   function install(model: ModelSpec, callOpts: InstallOptions = {}): Promise<void> {
     const { signal, onProgress } = callOpts
     if (signal?.aborted) return Promise.reject(abortError())
+    if (store.kind === 'opfs') {
+      try { checkOpfsNames(model) } catch (error) { return Promise.reject(error) }
+    }
     const flight = inFlight.get(model.id) ?? start(model)
     flight.waiting++
     // One wrapper per call: two callers passing the same function each keep their own registration.
