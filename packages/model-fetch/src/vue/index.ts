@@ -27,60 +27,93 @@ export function useModel<R>(manager: ModelManager<R>, model: MaybeRefOrGetter<Mo
   const progress = shallowRef<ModelProgress | null>(null)
   const error = ref<unknown>(null)
 
-  let controller: AbortController | null = null
-  let running: Promise<void> | null = null
+  interface Job {
+    id: string
+    controller: AbortController
+    promise: Promise<void>
+  }
+  let current: Job | null = null
   let queryId = 0
+  let refreshFailed = false
 
   async function refresh(): Promise<void> {
     const spec = toValue(model)
     const mine = ++queryId
     try {
       const value = await manager.isInstalled(spec)
-      if (mine === queryId) installed.value = value
+      if (mine !== queryId) return
+      installed.value = value
+      if (refreshFailed) {
+        refreshFailed = false
+        error.value = null
+      }
     } catch (e) {
-      if (mine === queryId) error.value = e
+      if (mine !== queryId) return
+      refreshFailed = true
+      error.value = e
+    }
+  }
+
+  /** Aborts a job and releases its state straight away, so a new install can start. */
+  function detach(job: Job): void {
+    job.controller.abort()
+    if (current === job) {
+      current = null
+      installing.value = false
+      progress.value = null
     }
   }
 
   function cancel(): void {
-    controller?.abort()
+    if (current) detach(current)
   }
 
   function install(): Promise<void> {
-    if (running) return running
     const spec = toValue(model)
-    const own = new AbortController()
-    controller = own
+    if (current) {
+      if (current.id === spec.id) return current.promise
+      detach(current)
+    }
+    const controller = new AbortController()
+    const job = { id: spec.id, controller } as Job
+    current = job
     installing.value = true
     error.value = null
     progress.value = null
-    const job = (async () => {
+    job.promise = (async () => {
       try {
         await manager.install(spec, {
-          signal: own.signal,
+          signal: controller.signal,
           onProgress: (p) => {
-            if (controller === own) progress.value = p
+            if (current === job) progress.value = p
           },
         })
-        if (toValue(model).id === spec.id) installed.value = true
+        if (current === job) {
+          queryId++
+          installed.value = true
+        }
       } catch (e) {
-        if (!isAbort(e)) error.value = e
+        if (current === job && !isAbort(e)) error.value = e
       } finally {
-        if (controller === own) controller = null
-        running = null
-        installing.value = false
-        progress.value = null
+        if (current === job) {
+          current = null
+          installing.value = false
+          progress.value = null
+        }
       }
     })()
-    running = job
-    return job
+    return job.promise
   }
 
   async function remove(): Promise<void> {
     const spec = toValue(model)
+    cancel()
     try {
       await manager.remove(spec)
-      if (toValue(model).id === spec.id) installed.value = false
+      if (toValue(model).id === spec.id) {
+        queryId++
+        installed.value = false
+      }
     } catch (e) {
       error.value = e
     }
@@ -88,9 +121,11 @@ export function useModel<R>(manager: ModelManager<R>, model: MaybeRefOrGetter<Mo
 
   watch(
     () => toValue(model).id,
-    (_id, prev) => {
-      if (prev !== undefined) cancel()
+    (id, prev) => {
+      if (prev !== undefined && current && current.id !== id) detach(current)
       installed.value = null
+      error.value = null
+      refreshFailed = false
       void refresh()
     },
     { immediate: true },

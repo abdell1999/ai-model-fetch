@@ -10,10 +10,10 @@ const flush = async () => {
 }
 
 function deferred<T = void>() {
-  let resolve!: (v: T) => void
+  let resolve!: (v?: T) => void
   let reject!: (e: unknown) => void
   const promise = new Promise<T>((res, rej) => {
-    resolve = res
+    resolve = res as (v?: T) => void
     reject = rej
   })
   return { promise, resolve, reject }
@@ -21,14 +21,14 @@ function deferred<T = void>() {
 
 const spec = (id: string): ModelSpec => ({ id, files: [{ url: `https://x/${id}.bin` }] })
 
-function fakeManager() {
+function fakeManager(ignoreAbort = false) {
   const queries: Array<{ id: string; d: ReturnType<typeof deferred<boolean>> }> = []
   const installs: Array<{
     signal?: AbortSignal
     onProgress?: (p: ModelProgress) => void
-    d: ReturnType<typeof deferred>
+    d: ReturnType<typeof deferred<void>>
   }> = []
-  const removes: Array<ReturnType<typeof deferred>> = []
+  const removes: Array<ReturnType<typeof deferred<void>>> = []
   const manager = {
     isInstalled(m: ModelSpec) {
       const d = deferred<boolean>()
@@ -38,7 +38,7 @@ function fakeManager() {
     install(_m: ModelSpec, opts: { signal?: AbortSignal; onProgress?: (p: ModelProgress) => void } = {}) {
       const d = deferred()
       installs.push({ ...opts, d })
-      opts.signal?.addEventListener('abort', () => d.reject(new DOMException('cancelled', 'AbortError')))
+      if (!ignoreAbort) opts.signal?.addEventListener('abort', () => d.reject(new DOMException('cancelled', 'AbortError')))
       return d.promise
     },
     remove() {
@@ -167,5 +167,82 @@ describe('useModel', () => {
     queries[1].d.resolve(true)
     await p
     expect(m.installed.value).toBe(true)
+  })
+
+  it('same tick: switching id then install keeps the new install alive', async () => {
+    const { manager, installs } = fakeManager()
+    const model = ref(spec('a'))
+    const m = useModel(manager, model)
+    model.value = spec('b')
+    const p = m.install()
+    await flush()
+    expect(installs[0].signal?.aborted).toBe(false)
+    expect(m.installing.value).toBe(true)
+    installs[0].d.resolve()
+    await p
+    expect(m.installed.value).toBe(true)
+  })
+
+  it('after a mid-install id change, install for the new model starts a new job', async () => {
+    const { manager, installs } = fakeManager(true)
+    const model = ref(spec('a'))
+    const m = useModel(manager, model)
+    const pa = m.install()
+    model.value = spec('b')
+    await flush()
+    const pb = m.install()
+    expect(installs).toHaveLength(2)
+    expect(installs[0].signal?.aborted).toBe(true)
+    expect(installs[1].signal?.aborted).toBe(false)
+    installs[0].d.resolve()
+    installs[1].d.resolve()
+    await Promise.all([pa, pb])
+    expect(m.installed.value).toBe(true)
+  })
+
+  it('a stale job error does not surface for the new model', async () => {
+    const { manager, installs } = fakeManager(true)
+    const model = ref(spec('a'))
+    const m = useModel(manager, model)
+    const pa = m.install()
+    model.value = spec('b')
+    await flush()
+    installs[0].d.reject(new Error('late'))
+    await pa
+    expect(m.error.value).toBeNull()
+  })
+
+  it('remove during an install cancels it and installed ends false', async () => {
+    const { manager, installs, removes } = fakeManager()
+    const m = useModel(manager, spec('a'))
+    const pi = m.install()
+    const pr = m.remove()
+    expect(installs[0].signal?.aborted).toBe(true)
+    removes[0].resolve()
+    await Promise.all([pi, pr])
+    expect(m.installed.value).toBe(false)
+  })
+
+  it('an older refresh cannot overwrite a finished install', async () => {
+    const { manager, queries, installs } = fakeManager()
+    const m = useModel(manager, spec('a'))
+    const pi = m.install()
+    installs[0].d.resolve()
+    await pi
+    queries[0].d.resolve(false)
+    await flush()
+    expect(m.installed.value).toBe(true)
+  })
+
+  it('a successful refresh clears an earlier refresh error', async () => {
+    const { manager, queries } = fakeManager()
+    const m = useModel(manager, spec('a'))
+    queries[0].d.reject(new Error('q'))
+    await flush()
+    expect(m.error.value).not.toBeNull()
+    const p = m.refresh()
+    queries[1].d.resolve(true)
+    await p
+    expect(m.error.value).toBeNull()
   })
 })
