@@ -1,4 +1,4 @@
-# model-fetch
+# ai-model-fetch
 
 Download large AI model files in the browser, check them, and keep them for the next visit. No runtime dependencies.
 
@@ -9,18 +9,18 @@ It works in a page, a Web Worker, an offscreen document and an extension page.
 ## Install
 
 ```sh
-npm install model-fetch
+npm install ai-model-fetch
 ```
 
-ESM only. Node 20 or later for tooling. `vue` (3.4 or later) is an optional peer dependency, needed only for `model-fetch/vue`.
+ESM only. Node 20 or later for tooling. `vue` (3.4 or later) is an optional peer dependency, needed only for `ai-model-fetch/vue`.
 
 ## Quick start
 
 A model is a list of files. Create a manager with a store, then install.
 
 ```ts
-import { cacheStore, createModelManager } from 'model-fetch'
-import type { ModelSpec } from 'model-fetch'
+import { cacheStore, createModelManager } from 'ai-model-fetch'
+import type { ModelSpec } from 'ai-model-fetch'
 
 const model: ModelSpec = {
   id: 'voice-en',
@@ -46,7 +46,7 @@ const bytes = await models.read(model, model.files[0]) // Uint8Array | null
 With OPFS the files are streamed to disk and never held in memory. `read` returns a `Blob`.
 
 ```ts
-import { createModelManager, opfsStore } from 'model-fetch'
+import { createModelManager, opfsStore } from 'ai-model-fetch'
 
 const models = createModelManager({ store: opfsStore('models') })
 await models.install(model)
@@ -112,7 +112,7 @@ If an install fails or is cancelled, files that were completed and validated are
 For apps that handle files one by one, or that want the bytes even when nothing can be stored.
 
 ```ts
-import { cacheStore, fetchModelFile } from 'model-fetch'
+import { cacheStore, fetchModelFile } from 'ai-model-fetch'
 
 const file = { url: 'https://example.com/lama.onnx', bytes: 208_044_816 }
 const data = await fetchModelFile(file, {
@@ -132,7 +132,7 @@ const data = await fetchModelFile(file, {
 OPFS and the default marker do not work together here. The marker belongs to the whole model, and a single-file call never writes it, so a stored file is never read back: `fetchModelFile` downloads every time. With OPFS, use `marker: false` for `fetchModelFile`. For models with several files, use `createModelManager`.
 
 ```ts
-import { fetchModelFile, opfsStore } from 'model-fetch'
+import { fetchModelFile, opfsStore } from 'ai-model-fetch'
 
 const store = opfsStore('models', { marker: false })
 const blob = await fetchModelFile(file, { store, modelId: 'lama' })
@@ -143,7 +143,7 @@ With OPFS, a file is only read back if it declares `bytes` and the stored size m
 ## Vue
 
 ```ts
-import { useModel } from 'model-fetch/vue'
+import { useModel } from 'ai-model-fetch/vue'
 
 const { installed, installing, progress, error, install, cancel, remove, refresh } = useModel(models, model)
 ```
@@ -215,7 +215,7 @@ If files were already saved by earlier code, you can point the stores at them, s
 OPFS root folder, file names with `__` and a `download-complete` marker:
 
 ```ts
-import { createModelManager, opfsStore } from 'model-fetch'
+import { createModelManager, opfsStore } from 'ai-model-fetch'
 
 // Files live in <OPFS root>/supertonic-3/, named like "onnx__tts.json".
 const models = createModelManager({ store: opfsStore('') })
@@ -233,7 +233,7 @@ Set `bytes` on these files. `install` only skips a stored file when its size mat
 A folder per model with no marker:
 
 ```ts
-import { createModelManager, opfsStore } from 'model-fetch'
+import { createModelManager, opfsStore } from 'ai-model-fetch'
 
 // Files live in <OPFS root>/piper-custom/<voiceId>/model.onnx and model.onnx.json.
 const models = createModelManager({ store: opfsStore('piper-custom', { marker: false }) })
@@ -251,7 +251,7 @@ Without `bytes`, these files count as present only if they are not empty.
 An existing cache, with entries stored under their own URLs:
 
 ```ts
-import { cacheStore, createModelManager } from 'model-fetch'
+import { cacheStore, createModelManager } from 'ai-model-fetch'
 
 const models = createModelManager({ store: cacheStore('my-existing-cache-v1') })
 const voice = {
@@ -280,7 +280,7 @@ pnpm install
 pnpm test
 pnpm build
 pnpm lint
-pnpm -C packages/model-fetch browser-check
+pnpm -C packages/ai-model-fetch browser-check
 ```
 
 `browser-check` runs the real library in Chromium with real Cache Storage and OPFS. It needs `CHROMIUM_PATH` pointing to a Chromium binary, or a Playwright Chromium install.

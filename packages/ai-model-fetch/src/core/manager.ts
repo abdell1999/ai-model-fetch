@@ -202,7 +202,7 @@ export function createModelManager<R>(opts: ModelManagerOptions<R>): ModelManage
           listener(p)
         } catch (error) {
           // One caller's broken callback must not fail the download the others share.
-          console.error('model-fetch: onProgress threw', error)
+          console.error('ai-model-fetch: onProgress threw', error)
         }
       }
     }
@@ -237,7 +237,7 @@ export function createModelManager<R>(opts: ModelManagerOptions<R>): ModelManage
     if (listener) {
       flight.listeners.add(listener)
       if (flight.last) {
-        try { listener(flight.last) } catch (error) { console.error('model-fetch: onProgress threw', error) }
+        try { listener(flight.last) } catch (error) { console.error('ai-model-fetch: onProgress threw', error) }
       }
     }
     return new Promise<void>((resolve, reject) => {

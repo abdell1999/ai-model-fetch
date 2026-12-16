@@ -1,5 +1,5 @@
 {
-  "name": "model-fetch",
+  "name": "ai-model-fetch",
   "version": "0.1.0",
   "description": "Download, verify and keep large AI model files in the browser: progress, stall timeout, cancel, size and sha256 checks, Cache Storage or OPFS.",
   "keywords": [
@@ -16,8 +16,8 @@
   "author": "Abdellah (abdell1999)",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/abdell1999/model-fetch.git",
-    "directory": "packages/model-fetch"
+    "url": "git+https://github.com/abdell1999/ai-model-fetch.git",
+    "directory": "packages/ai-model-fetch"
   },
   "type": "module",
   "sideEffects": false,

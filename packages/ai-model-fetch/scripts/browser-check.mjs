@@ -20,7 +20,7 @@ const bigSha = createHash('sha256').update(big).digest('hex')
 const half = big.subarray(0, SIZE / 2)
 
 const PAGE = `<!doctype html>
-<html><head><meta charset="utf-8"><title>model-fetch check</title></head>
+<html><head><meta charset="utf-8"><title>ai-model-fetch check</title></head>
 <body><script type="module">
 import * as m from '/dist/index.js'
 window.modelFetch = m

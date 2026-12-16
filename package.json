@@ -1,14 +1,14 @@
 {
-  "name": "model-fetch-workspace",
+  "name": "ai-model-fetch-workspace",
   "private": true,
   "packageManager": "pnpm@10.31.0",
   "type": "module",
   "license": "MIT",
   "scripts": {
-    "test": "pnpm -C packages/model-fetch test",
-    "build": "pnpm -C packages/model-fetch build",
+    "test": "pnpm -C packages/ai-model-fetch test",
+    "build": "pnpm -C packages/ai-model-fetch build",
     "typecheck": "pnpm -r typecheck",
-    "lint": "pnpm -C packages/model-fetch lint"
+    "lint": "pnpm -C packages/ai-model-fetch lint"
   },
   "pnpm": {
     "onlyBuiltDependencies": [

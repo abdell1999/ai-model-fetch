@@ -19,6 +19,6 @@ First release.
 - OPFS: relative file URLs are resolved against the page.
 - Typed errors: `HttpError`, `DownloadStalledError`, `SizeMismatchError`, `IntegrityError`, `StorageFullError`.
 - Compatibility with data from earlier code: `key`, `marker: false`, entries without `Content-Length`.
-- `model-fetch/vue`: the `useModel` composable. After an install it asks the store whether the model is installed.
+- `ai-model-fetch/vue`: the `useModel` composable. After an install it asks the store whether the model is installed.
 - No runtime dependencies. `vue` is an optional peer dependency.
 - Not included: resuming interrupted downloads.

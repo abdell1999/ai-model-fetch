@@ -29,7 +29,7 @@ function checkName(name: string): void {
 }
 
 /**
- * In-memory Origin Private File System. Models the parts of the real API that model-fetch uses:
+ * In-memory Origin Private File System. Models the parts of the real API that ai-model-fetch uses:
  * NotFoundError / TypeMismatchError on lookups, TypeError on names that are empty, `.`, `..`
  * or contain a separator, writables that only commit on `close()` (an aborted one leaves the
  * file as it was),
